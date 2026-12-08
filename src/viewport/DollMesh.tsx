@@ -18,6 +18,11 @@ type LimbProps = {
   upper: Segment;
   lower: Segment;
   color: string;
+  /** Scene-graph names for the root (shoulder/hip) and mid (elbow/knee)
+   * joint groups, so the offscreen thumbnail renderer can pose the same
+   * nodes the React tree would have rendered for a different shot. */
+  rootName?: string;
+  midName?: string;
 };
 
 /**
@@ -25,14 +30,14 @@ type LimbProps = {
  * The mid joint (elbow/knee) is nested inside the root joint's group, so
  * rotating the shoulder/hip carries the forearm/shin with it.
  */
-function Limb({ position, rootRotation, midRotation, upper, lower, color }: LimbProps) {
+function Limb({ position, rootRotation, midRotation, upper, lower, color, rootName, midName }: LimbProps) {
   return (
-    <group position={position} rotation={rootRotation}>
+    <group name={rootName} position={position} rotation={rootRotation}>
       <mesh position-y={-upper.length / 2}>
         <capsuleGeometry args={[upper.radius, upper.length - upper.radius * 2, 4, 10]} />
         <meshStandardMaterial color={color} />
       </mesh>
-      <group position-y={-upper.length} rotation={midRotation}>
+      <group name={midName} position-y={-upper.length} rotation={midRotation}>
         <mesh position-y={-lower.length / 2}>
           <capsuleGeometry args={[lower.radius, lower.length - lower.radius * 2, 4, 10]} />
           <meshStandardMaterial color={color} />
@@ -78,7 +83,7 @@ export function DollMesh({ object, selected, visible = true, onSelect, ref }: Do
           <capsuleGeometry args={[DOLL.torso.radius, DOLL.torso.height - DOLL.torso.radius * 2, 4, 12]} />
           <meshStandardMaterial color={color} />
         </mesh>
-        <group position-y={DOLL.torso.height} rotation={pose.neck}>
+        <group name={`joint:${object.id}:neck`} position-y={DOLL.torso.height} rotation={pose.neck}>
           <mesh position-y={DOLL.headRadius + NECK_GAP}>
             <sphereGeometry args={[DOLL.headRadius, 16, 12]} />
             <meshStandardMaterial color={color} />
@@ -91,6 +96,8 @@ export function DollMesh({ object, selected, visible = true, onSelect, ref }: Do
           upper={DOLL.upperArm}
           lower={DOLL.foreArm}
           color={color}
+          rootName={`joint:${object.id}:shoulderL`}
+          midName={`joint:${object.id}:elbowL`}
         />
         <Limb
           position={[shoulderX, shoulderY, 0]}
@@ -99,6 +106,8 @@ export function DollMesh({ object, selected, visible = true, onSelect, ref }: Do
           upper={DOLL.upperArm}
           lower={DOLL.foreArm}
           color={color}
+          rootName={`joint:${object.id}:shoulderR`}
+          midName={`joint:${object.id}:elbowR`}
         />
         <Limb
           position={[-HIP_SPREAD_X, 0, 0]}
@@ -107,6 +116,8 @@ export function DollMesh({ object, selected, visible = true, onSelect, ref }: Do
           upper={DOLL.thigh}
           lower={DOLL.shin}
           color={color}
+          rootName={`joint:${object.id}:hipL`}
+          midName={`joint:${object.id}:kneeL`}
         />
         <Limb
           position={[HIP_SPREAD_X, 0, 0]}
@@ -115,10 +126,12 @@ export function DollMesh({ object, selected, visible = true, onSelect, ref }: Do
           upper={DOLL.thigh}
           lower={DOLL.shin}
           color={color}
+          rootName={`joint:${object.id}:hipR`}
+          midName={`joint:${object.id}:kneeR`}
         />
       </group>
       {selected && (
-        <mesh position-y={0.02} rotation-x={-Math.PI / 2}>
+        <mesh name="helper:selection-ring" position-y={0.02} rotation-x={-Math.PI / 2}>
           <torusGeometry args={[0.45, 0.025, 8, 48]} />
           <meshBasicMaterial color={SELECT_RING_GOLD} />
         </mesh>

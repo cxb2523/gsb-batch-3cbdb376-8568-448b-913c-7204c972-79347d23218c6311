@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { resolveSceneAll, cameraAt } from "@/domain/resolve";
 import type { Project, Scene, Shot } from "@/domain/types";
 import { renderShotPixels, pixelsToPngBlob } from "@/viewport/thumbnails";
+import { applyShotLayout } from "@/viewport/thumbnail-layout";
 import { putBlob, deleteBlob } from "@/storage/blob-store";
 import { setShotThumb } from "@/state/shot-actions";
 
@@ -19,6 +20,13 @@ import { setShotThumb } from "@/state/shot-actions";
  * touching the renderer or the blob store, leaving whatever thumbnail is
  * already on screen exactly as it is.
  *
+ * The thumbnail is drawn from the SHOT's own resolved state - per-object
+ * transform, visibility and doll pose override - applied to the shared live
+ * scene graph only for the synchronous offscreen render and restored
+ * afterwards by applyShotLayout's returned restore. The live canvas can
+ * therefore never show another shot's layout, and the live scene is
+ * byte-for-byte (in three.js property terms) back to its prior state.
+ *
  * Kept in its own file, not ThumbnailWorker.tsx: a file mounted as a React
  * component may only export components, or Vite's fast refresh plugin
  * breaks (react-refresh/only-export-components), and this function needs
@@ -33,17 +41,42 @@ export async function processStaleShot(params: {
   projectId: string;
   sceneId: string;
   readOnly?: boolean;
+  /**
+   * Optional suffix appended to the content-addressed blob key. Used by the
+   * missing-blob recovery path: when Undo restores a shot whose GC-reclaimed
+   * key is still the committed pointer, re-rendering under the SAME key would
+   * not change `shot.thumb.blobKey`, so the image hook (which only refetches
+   * when its key prop changes) would stay on its skeleton. A distinct recovery
+   * key changes the pointer and triggers the refetch; the content hash in
+   * stateHash still drives staleness.
+   */
+  keySuffix?: string;
   applyTransient: (recipe: (draft: Project) => void) => void;
 }): Promise<void> {
-  const { gl, scene3d, scene, shot, hash, projectId, sceneId, readOnly = false, applyTransient } = params;
+  const {
+    gl,
+    scene3d,
+    scene,
+    shot,
+    hash,
+    projectId,
+    sceneId,
+    readOnly = false,
+    keySuffix,
+    applyTransient,
+  } = params;
   if (readOnly) return;
   try {
     const blob = await renderShotForThumbnail(gl, scene3d, scene, shot);
-    const key = `thumb:${shot.id}:${hash}`;
+    const key = `thumb:${shot.id}:${hash}${keySuffix ? `:${keySuffix}` : ""}`;
     const previousKey = shot.thumb?.blobKey;
 
     await putBlob({ key, projectId, kind: "thumb", blob });
-    if (previousKey) {
+    // Replace, never stack: the previous generation's key for this shot is
+    // deleted as soon as the new blob is durably stored. The end-of-pass
+    // reconciliation in thumbnail-gc is the safety net for a delete that
+    // fails here or for keys orphaned by a crashed/interrupted pass.
+    if (previousKey && previousKey !== key) {
       await deleteBlob(previousKey);
     }
 
@@ -55,6 +88,14 @@ export async function processStaleShot(params: {
   }
 }
 
+/**
+ * Renders one shot to a PNG blob. The scene-graph override and its restore
+ * are fully synchronous around renderShotPixels (which is itself
+ * synchronous), so no other task - in particular R3F's demand-driven live
+ * render - can observe the overridden graph. PNG encoding (canvas.toBlob)
+ * is the only asynchronous step and runs after the layout has been
+ * restored.
+ */
 async function renderShotForThumbnail(
   gl: THREE.WebGLRenderer,
   scene3d: THREE.Scene,
@@ -64,67 +105,12 @@ async function renderShotForThumbnail(
   const resolved = resolveSceneAll(scene, shot, 0);
   const framing = cameraAt(shot.camera, 0);
 
-  type ObjectSnapshot = {
-    visible: boolean;
-    position: THREE.Vector3;
-    rotationY: number;
-    scale: number;
-  };
-  const objectSnapshots = new Map<string, ObjectSnapshot>();
-  const helperSnapshots = new Map<THREE.Object3D, boolean>();
-
-  // Everything from here through the try/finally below runs with no await in
-  // between: renderShotPixels is synchronous, so the live render loop, which
-  // runs on its own schedule outside this function, can never draw a frame
-  // while the scene sits in another shot's layout. The visible frame is
-  // therefore never actually shown in the overridden state. PNG encoding,
-  // the only async step, happens after the finally has already restored
-  // every node.
-  for (const object of scene.set.objects) {
-    const node = scene3d.getObjectByName(`obj:${object.id}`);
-    if (!node) continue;
-
-    objectSnapshots.set(object.id, {
-      visible: node.visible,
-      position: node.position.clone(),
-      rotationY: node.rotation.y,
-      scale: node.scale.x,
-    });
-
-    const resolvedObject = resolved.find((candidate) => candidate.id === object.id);
-    if (!resolvedObject) continue;
-    node.visible = resolvedObject.visible;
-    node.position.set(
-      resolvedObject.transform.position[0],
-      resolvedObject.transform.position[1],
-      resolvedObject.transform.position[2]
-    );
-    node.rotation.y = resolvedObject.transform.rotationY;
-    node.scale.setScalar(resolvedObject.transform.scale);
-  }
-
-  scene3d.traverse((node) => {
-    if (node.name.startsWith("helper:")) {
-      helperSnapshots.set(node, node.visible);
-      node.visible = false;
-    }
-  });
-
+  const restoreLayout = applyShotLayout(scene3d, resolved);
   let pixels: { pixels: Uint8Array; width: number; height: number };
   try {
     pixels = renderShotPixels(gl, scene3d, framing, shot.camera.lensMm);
   } finally {
-    for (const [id, snapshot] of objectSnapshots) {
-      const node = scene3d.getObjectByName(`obj:${id}`);
-      if (!node) continue;
-      node.visible = snapshot.visible;
-      node.position.copy(snapshot.position);
-      node.rotation.y = snapshot.rotationY;
-      node.scale.setScalar(snapshot.scale);
-    }
-    for (const [node, visible] of helperSnapshots) {
-      node.visible = visible;
-    }
+    restoreLayout();
   }
 
   return pixelsToPngBlob(pixels.pixels, pixels.width, pixels.height);

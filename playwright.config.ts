@@ -8,6 +8,10 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: "list",
+  // This app boots a WebGL Canvas (software GL in headless/CI) and the
+  // thumbnail probes wait through debounced render+IndexedDB passes; the
+  // default 30 s per-test budget is too tight on a loaded Windows runner.
+  timeout: 180_000,
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: "on-first-retry",

@@ -1,5 +1,5 @@
 import { openDb } from "@/storage/db";
-import type { BlobKind } from "@/storage/db";
+import type { BlobKind, BlobRecord } from "@/storage/db";
 
 export async function putBlob(rec: { key: string; projectId: string; kind: BlobKind; blob: Blob }): Promise<void> {
   const db = await openDb();
@@ -22,6 +22,19 @@ export async function getBlob(key: string): Promise<Blob | null> {
 export async function deleteBlob(key: string): Promise<void> {
   const db = await openDb();
   await db.delete("blobs", key);
+}
+
+/** Deletes several blob records in parallel; a no-op for an empty list. */
+export async function deleteBlobs(keys: readonly string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const db = await openDb();
+  await Promise.all(keys.map((key) => db.delete("blobs", key)));
+}
+
+/** Every blob record belonging to one project, across all kinds. */
+export async function getProjectBlobRecords(projectId: string): Promise<BlobRecord[]> {
+  const db = await openDb();
+  return db.getAllFromIndex("blobs", "byProject", projectId);
 }
 
 export async function deleteProjectBlobs(projectId: string): Promise<void> {

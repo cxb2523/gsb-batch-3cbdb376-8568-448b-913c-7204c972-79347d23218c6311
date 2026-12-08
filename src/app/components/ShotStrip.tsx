@@ -100,13 +100,20 @@ export function ShotStrip({ sceneId }: { sceneId: string }) {
   );
 }
 
-function ShotThumbnailImage({ blobKey }: { blobKey: string | undefined }) {
+function ShotThumbnailImage({ shotId, blobKey }: { shotId: string; blobKey: string | undefined }) {
   const url = useBlobObjectUrl(blobKey);
 
   if (!url) {
-    return <Skeleton className="h-6 w-12 rounded-sm" />;
+    return <Skeleton data-shot-thumb={shotId} className="h-6 w-12 rounded-sm" />;
   }
-  return <img src={url} alt="" className="h-6 w-12 rounded-sm object-cover" />;
+  return (
+    <img
+      data-shot-thumb={shotId}
+      src={url}
+      alt=""
+      className="h-6 w-12 rounded-sm object-cover"
+    />
+  );
 }
 
 function ShotCard({
@@ -168,7 +175,7 @@ function ShotCard({
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="font-medium">{String(index + 1).padStart(2, "0")}</span>
-                <ShotThumbnailImage blobKey={shot.thumb?.blobKey} />
+                <ShotThumbnailImage shotId={shot.id} blobKey={shot.thumb?.blobKey} />
               </div>
               <div className="flex items-center justify-between gap-1">
                 <span className="truncate">{shot.name}</span>

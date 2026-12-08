@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -57,10 +58,11 @@ describe("usePlaybackStore", () => {
 
 describe("store isolation", () => {
   it("neither editor-store nor playback-store imports document-store", () => {
-    const here = fileURLToPath(import.meta.url);
-    const dir = here.slice(0, here.lastIndexOf("/"));
-    const editorSource = readFileSync(`${dir}/editor-store.ts`, "utf-8");
-    const playbackSource = readFileSync(`${dir}/playback-store.ts`, "utf-8");
+    // path.dirname handles Windows backslashes from fileURLToPath; slicing at
+    // the last "/" only worked on POSIX paths.
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const editorSource = readFileSync(join(dir, "editor-store.ts"), "utf-8");
+    const playbackSource = readFileSync(join(dir, "playback-store.ts"), "utf-8");
     expect(editorSource).not.toMatch(/document-store/);
     expect(playbackSource).not.toMatch(/document-store/);
   });
