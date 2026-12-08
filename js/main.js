@@ -210,12 +210,15 @@
     if (q) q.textContent = 'Q ' + S.quality.toFixed(2);
   }
 
-  // 参数变化：重置 TAA + 防抖请求 occupancy 重算（密度粗网格在 Worker 中）+ 立即刷新能见度诊断仪表盘
+  // 参数变化：软重置 TAA + 防抖请求 occupancy 重算（密度粗网格在 Worker 中）+ 立即刷新能见度诊断。
+  // 防抖 90ms：拖动时只在停顿后投一次；renderer 内部另有“参数签名 + 在途标记”去重，
+  // 即便定时器与 2s 自动刷新同时触发也不会堆积 worker 消息。新 occ 回来前渲染器
+  // 自动置 occDirty 禁用跳步，所以参数改变到重算完成之间不会出现体素对齐方块缺口。
   function onParamChange() {
     if (!renderer) return;
     renderer.resetAccum();
     if (occTimer) clearTimeout(occTimer);
-    occTimer = setTimeout(() => renderer.requestOccupancy(), 160);
+    occTimer = setTimeout(() => renderer.requestOccupancy(), 90);
     if (global.Monitor && global.Monitor.update && !A.STATE.__sweeping) {
       const t = (global.__cf && global.__cf.getTime) ? global.__cf.getTime() : 0;
       try { global.Monitor.update(t, true); } catch (_) {}

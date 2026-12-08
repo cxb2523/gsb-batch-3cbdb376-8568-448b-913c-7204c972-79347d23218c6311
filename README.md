@@ -125,6 +125,7 @@ CloudField/
 │   ├── dom_smoke.js        # 真实 HTML DOM 启动与控件接线冒烟测试
 │   ├── stability_test.js   # 多帧循环、Web Worker 体素流与 GPU 资源零泄漏稳定性测试
 │   ├── occ_check.js        # 三维 Occupancy 膨胀体素与着色器分形密度场一致性核对
+│   ├── field_consistency.js # 渲染密度场/诊断密度场同源、播云感知 Occupancy、漂移守卫边界回归
 │   └── ray_debug.js        # 体积光线步进与空区间跳步诊断脚本
 ├── sdk/
 │   ├── cloudfield_sdk.py   # Python SDK：封装 CLI 批处理与科研/CFD 多格式解析

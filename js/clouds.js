@@ -53,6 +53,7 @@
   uniform float uOccAvail;
   uniform float uOccDomX;
   uniform float uOccSkip;
+  uniform float uOccGuard;        // 0=occ 不可信（陈旧/漂移超限）时退回基础步长，1=正常跳步
   uniform float uJitter;
 
   // 剖面高度轴：穿过云体的一条高亮水平线
@@ -110,13 +111,25 @@
     else { peak = 0.4; w = 1.1; }
     float d2 = (h - peak) * 2.0;
     float vfall = exp(-d2 * d2 * w);
-    float sc = uScaleDet[i].x, det = uScaleDet[i].y;
-    vec3 np = vec3(p.x - uWind.x * uTime, p.y * 0.5, p.z - uWind.y * uTime) * sc + vec3(ty * 13.7 + 3.1, 0.0, ty * 7.3 + 5.7);
-    float n = fbm(np);
-    n += det * (fbm(np * 3.1) - 0.5) * 0.6;
-    n = clamp(n, 0.0, 1.0);
+    float sc = max(0.02, uScaleDet[i].x), det = uScaleDet[i].y;
+    // 噪声场必须与 CPU 侧 Atmosphere.sampleFields() 逐项同源（能见度/β/LWC 诊断都取自那里），
+    // 否则画面里的云与仪表盘读数对不上。两侧均在“风回溯后的噪声空间”采样：
+    //   宏尺度 nMacro：y 分量 0.5、系数 3.1（历史实现，保留）
+    //   涡旋尺度 nEddy：y 分量 0.6、系数 2.1，且以 1/sc 回放到物理空间（顺风涡旋）
+    vec3 windBack = vec3(p.x - uWind.x * uTime, p.y, p.z - uWind.y * uTime);
+    vec3 qMacro = vec3(windBack.x * sc + ty * 13.7 + 3.1,
+                       (p.y * 0.5) * sc,
+                       windBack.z * sc + ty * 7.3 + 5.7);
+    float nMacro = fbm(qMacro);
+    float invSc = 1.0 / sc;
+    vec3 qEddy = vec3(windBack.x * invSc + ty * 13.7 + 3.1,
+                      (p.y * 0.6) * invSc,
+                      windBack.z * invSc + ty * 7.3 + 5.7);
+    float nEddy = fbm(qEddy) + det * (fbm(qEddy * 2.1 + 5.0) - 0.5) * 0.6;
+    float n = clamp(0.52 * nMacro + 0.48 * nEddy, 0.0, 1.0);
     float thresh = 0.76 - uCovDen[i].x * 0.55;
-    float cov = smoothstep2(thresh - 0.09, thresh + 0.09, n) * (0.65 + 0.35 * n);
+    // 覆盖映射同样与 CPU 对齐（±0.14/+0.18 平滑带、0.45+0.55n 振幅）
+    float cov = smoothstep2(thresh - 0.14, thresh + 0.18, n) * (0.45 + 0.55 * n);
     return cov * uCovDen[i].y * vfall;
   }
   float totalDensity(vec3 p){
@@ -273,8 +286,11 @@
       if(uOccAvail > 0.5 && !fieldMode){              // 空区间跳过（场模式不能跳，否则场被挖空）
         // 步长随 occ 连续过渡，而不是 occ<eps 一刀切跳 2.5 km——
         // 硬阈值会把体素边界直接画成一条直线（就是那个方块的边）。
+        // uOccGuard=0（occ 陈旧/漂移超限）时 mix 退化为恒取 stepSize，即完全不跳，
+        // 保证“占位不可信就不抽云”，杜绝体素对齐矩形窗。
         float occ = sampleOcc(pos);
-        step = mix(uOccSkip, stepSize, clamp(occ / ${OCC_EPS.toFixed(2)}, 0.0, 1.0));
+        float skipAmt = mix(uOccSkip, stepSize, clamp(occ / ${OCC_EPS.toFixed(2)}, 0.0, 1.0));
+        step = mix(stepSize, skipAmt, uOccGuard);
       }
       float d = totalDensity(pos);
       // 温度/气压：逐段累积场色，权重随距离衰减（近处占比大），保留沿高度的连续梯度。
@@ -407,6 +423,9 @@
     var d = e.data; if(!d || d.type !== 'compute') return;
     var layers = d.layers;
     var dim = d.dim, domX = d.domX, maxAlt = d.maxAlt, subs = d.subs || 1;
+    var gen = d.gen || 0;                 // 代际令牌：过期结果回到主线程会被丢弃
+    // 播云 WBF 消散沟参数（与片元着色器 totalDensity 的播云块同源，见 clouds.js 主源码）
+    var seed = d.seed || null;
     var data = new Float32Array(dim*dim*dim);
     var cx = domX/dim, cy = maxAlt/dim, cz = domX/dim;
     function hash3(x,y,z){ var px=x*0.3183099+0.1, py=y*0.3183099+0.1, pz=z*0.3183099+0.1;
@@ -424,13 +443,37 @@
     function layerDensity(px,py,pz,L){ var base=L.base, top=L.top; if(py<base||py>top) return 0;
       var h=(py-base)/Math.max(0.001,top-base); var peak=0.5,w=1.0,ty=L.type;
       if(ty<0.5){peak=0.75;w=0.7;} else if(ty<1.5){peak=0.5;w=1.0;} else if(ty<2.5){peak=0.4;w=1.6;} else if(ty<3.5){peak=0.32;w=1.3;} else {peak=0.4;w=1.1;}
-      var d2=(h-peak)*2; var vfall=Math.exp(-d2*d2*w); var sc=L.scale, det=L.detail;
-      var sx=px*sc + ty*13.7 + 3.1, sy=(py*0.5)*sc, sz=pz*sc + ty*7.3 + 5.7;
-      var n=fbm(sx,sy,sz); n += det*(fbm(sx*3.1,sy*3.1,sz*3.1)-0.5)*0.6; n=n<0?0:(n>1?1:n);
+      var d2=(h-peak)*2; var vfall=Math.exp(-d2*d2*w);
+      var sc=Math.max(0.02,L.scale), det=L.detail, invSc=1/sc;
+      // 与 Atmosphere.sampleFields / 片元着色器严格同源：宏尺度 + 涡旋尺度双噪声混合
+      var qx=px*sc + ty*13.7 + 3.1, qy=(py*0.5)*sc, qz=pz*sc + ty*7.3 + 5.7;
+      var nMacro=fbm(qx,qy,qz);
+      var sx=px*invSc + ty*13.7 + 3.1, sy=(py*0.6)*invSc, sz=pz*invSc + ty*7.3 + 5.7;
+      var nEddy=fbm(sx,sy,sz) + det*(fbm(sx*2.1+5.0, sy*2.1, sz*2.1)-0.5)*0.6;
+      var n=0.52*nMacro + 0.48*nEddy; n=n<0?0:(n>1?1:n);
       var thresh=0.76 - L.coverage*0.55;
-      var cov=smoothstep(thresh-0.09, thresh+0.09, n)*(0.65 + 0.35*n);
+      var cov=smoothstep(thresh-0.14, thresh+0.18, n)*(0.45 + 0.55*n);
       return cov*L.density*vfall; }
-    function totalDensity(px,py,pz){ var dd=0; for(var k=0;k<layers.length;k++) dd+=layerDensity(px,py,pz,layers[k]); return dd; }
+    // 播云消散沟：与 FRAG 着色器 totalDensity() 内的 WBF 削减逐项对应
+    function seedDepletion(px,py,pz){
+      if(!seed || !seed.on) return 0;
+      var dz=Math.abs(py-seed.alt);
+      if(dz>=0.95) return 0;
+      var dpx=px-seed.x0, dpz=pz-seed.z0;
+      var along=dpx*seed.ux + dpz*seed.uz;
+      if(along<=-1.0 || along>=32.0) return 0;
+      var cross=-dpx*seed.uz + dpz*seed.ux;
+      var aRamp=(along<0)?Math.exp(-along*along*2.5):1.0;
+      var fRamp=(along<=0)?0.35:(0.35+0.65*(1-Math.exp(-along/1.8)));
+      var hw=Math.max(0.4, seed.halfW + seed.diffK*Math.sqrt(Math.max(0,along)));
+      var cW=Math.exp(-(cross*cross)/(hw*hw));
+      var vW=Math.exp(-(dz*dz)/(0.55*0.55));
+      var dep=seed.eff*aRamp*fRamp*cW*vW;
+      return dep<0?0:(dep>0.95?0.95:dep);
+    }
+    function totalDensity(px,py,pz){ var dd=0; for(var k=0;k<layers.length;k++) dd+=layerDensity(px,py,pz,layers[k]);
+      if(seed && seed.on && dd>0){ var dep=seedDepletion(px,py,pz); if(dep>0) dd*=(1-dep); }
+      return dd; }
     for(var k=0;k<dim;k++){ var z=((k+0.5)/dim)*domX - domX/2;
       for(var j=0;j<dim;j++){ var y=((j+0.5)/dim)*maxAlt;
         for(var i=0;i<dim;i++){ var x=((i+0.5)/dim)*domX - domX/2;
@@ -451,7 +494,7 @@
             var v=data[(kk*dim+jj)*dim+ii]; if(v>m) m=v; } } }
       out[(k2*dim+j2)*dim+i2] = m;
     }
-    self.postMessage({type:'done', buf: out.buffer, dim: dim}, [out.buffer]);
+    self.postMessage({type:'done', buf: out.buffer, dim: dim, gen: gen}, [out.buffer]);
   };`;
 
   // ----------------------- 渲染器类 -----------------------
@@ -474,7 +517,7 @@
     const names = ['uResolution','uCamPos','uCamRight','uCamUp','uCamFwd','uTanFov','uTime',
       'uSunDir','uWind','uViewMode','uShowSun','uShowGrid','uMaxAlt','uSteps',
       'uBaseTop','uCovDen','uScaleDet','uType','uSurfaceTemp','uLapse','uSurfacePressure',
-      'uOcc','uOccAvail','uOccDomX','uOccSkip','uJitter',
+      'uOcc','uOccAvail','uOccDomX','uOccSkip','uOccGuard','uJitter',
       'uSliceAlt','uSliceOn','uTintTex','uTintField','uTintAmt','uTintRange',
       'uLwcScale','uIceFrac','uAutoPhase','uMicroRe','uMicroN','uReMode','uFieldBand','uBandT','uBandP',
       'uSeedOn','uSeedOrigin','uSeedDir','uSeedParams'];
@@ -509,12 +552,28 @@
     // occupancy 3D 纹理 + Worker
     this.occTex = null; this.occAvail = 0.0;
     this.occSkip = OCC_DOM / OCC_DIM;
+    // occ 一致性状态机：
+    //   occGen    每次发起重算 +1，随消息进 worker 再随结果回来，过期结果直接丢弃
+    //   occDirty  参数已变、新结果尚未回来 → 旧纹理处于“陈旧”状态
+    //   occSig    上一次重算所用参数签名，签名相同且在途时不重复投递（Worker 单线程，重复消息只排队）
+    //   occDrift  云体相对 t=0 噪声空间的累计漂移（km），超过阈值后收紧跳步
+    this.occGen = 0; this.occDirty = false; this.occSig = ''; this.occInFlight = false;
+    this.occDrift = 0;
     this.worker = null;
     try {
       const blob = new Blob([OCC_WORKER_SRC], { type: 'application/javascript' });
-      this.worker = new Worker(URL.createObjectURL(blob));
+      const workerUrl = URL.createObjectURL(blob);
+      this.worker = new Worker(workerUrl);
+      // Worker 构造完成后即持有脚本引用，blob URL 可以立刻回收，避免长期占用（反复创建渲染器时不累积）
+      URL.revokeObjectURL(workerUrl);
       this.worker.onmessage = (ev) => {
-        if (ev.data && ev.data.type === 'done') this.setOccupancy(ev.data.buf, ev.data.dim);
+        if (ev.data && ev.data.type === 'done') {
+          // 代际校验：快速连续调参时只接受最新一次请求的结果，中间的旧纹理一律不上传
+          if (ev.data.gen !== this.occGen) return;
+          this.occInFlight = false;
+          this.setOccupancy(ev.data.buf, ev.data.dim);
+          this.occDirty = false;
+        }
       };
       this.worker.onerror = () => { this.worker = null; };
     } catch (e) { this.worker = null; }
@@ -549,14 +608,48 @@
       base: L.base, top: L.top, coverage: L.coverage, density: L.density,
       scale: L.scale, detail: L.detail, type: L.type,
     }));
+    // 播云 WBF 消散沟（与 _setRayUniforms 的 uSeed* 同源）；occ 必须包含它，
+    // 否则开播云后羽流区的真实密度被压低、occ 却按未播撒密度判“有云”，
+    // 反向虽不会挖洞，但播云关→开瞬间 occ 陈旧会在羽流位置留下方块状错配。
+    const sd = S.seeding || {};
+    const goRad = ((S.windDir || 270) + 180) * Math.PI / 180;
+    const inpSat = 1 - Math.exp(-Math.max(0, sd.inpConc || 80) / 35);
+    const seedAlt = sd.alt != null ? sd.alt : 1.1;
+    const Tseed = Atmosphere.tempAt(seedAlt);
+    const agent = String(sd.agent || 'agi').toLowerCase();
+    const thresh = agent === 'co2' ? -0.5 : -5.0;
+    const wbf = Atmosphere.wbfVaporDiff ? Atmosphere.wbfVaporDiff(Tseed) : { normFactor: 1 };
+    const tFactor = Tseed >= 0 ? 0 : (Tseed <= thresh
+      ? Math.min(1.15, 0.72 + 0.43 * wbf.normFactor)
+      : (agent === 'co2' ? (0.45 + 0.30 * wbf.normFactor) : Math.max(0, ((thresh - Tseed + 5.0) / 5.0) * 0.35 * wbf.normFactor)));
+    const eff = Math.min(0.95, Math.max(0, (sd.glaciationEff != null ? sd.glaciationEff : 0.85) * inpSat * tFactor));
+    const seed = {
+      on: !!sd.on,
+      x0: sd.x0 != null ? sd.x0 : -8.0, z0: sd.z0 != null ? sd.z0 : 0.0, alt: seedAlt,
+      ux: Math.sin(goRad), uz: Math.cos(goRad),
+      halfW: sd.width || 2.2, diffK: sd.diffK || 0.30, eff,
+    };
+    // 参数签名：同签名且已有在途任务就不重复投递，避免高频拖动时 worker 消息队列无限堆积
+    const sig = JSON.stringify({ layers, seed: { on: seed.on, alt: seed.alt, eff: seed.eff, halfW: seed.halfW, diffK: seed.diffK, x0: seed.x0, z0: seed.z0 } });
+    if (sig === this.occSig && this.occInFlight) return;
+    this.occSig = sig;
+    this.occGen++;
+    this.occInFlight = true;
+    this.occDirty = true;
     // 不传风：occ 建在噪声空间里，与 uTime 无关，云的平移在着色器采样时补偿。
     this.worker.postMessage({
-      type: 'compute', layers,
+      type: 'compute', layers, seed, gen: this.occGen,
       dim: OCC_DIM, domX: OCC_DOM, maxAlt: Atmosphere.MAX_ALT, subs: 2,
     });
   };
 
-  CloudRenderer.prototype.resetAccum = function () { this.accReset = true; };
+  // 软重置：不丢弃历史累积（blend=1 会让画面在参数调整瞬间整帧闪一下），
+  // 而是把累积计数压回一个较小值，混合系数回升到 ~0.3 做一次快速再收敛，随后继续平滑。
+  // 真正需要硬重置的只有 FBO 重建（尺寸变了，历史纹理内容失效），见 _ensureTargets。
+  CloudRenderer.prototype.resetAccum = function () {
+    this.accReset = true;
+    this.accumFrames = Math.min(this.accumFrames || 0, 2);
+  };
 
   CloudRenderer.prototype.exportImage = function (type) {
     try { return this.canvas.toDataURL(type || 'image/png'); }
@@ -584,6 +677,8 @@
     if (this.fboAcc[1]) { gl.deleteFramebuffer(this.fboAcc[1]); gl.deleteTexture(this.accTex[1]); }
     this.sceneTex = a.tex; this.fboScene = a.fbo;
     this.accTex = [b.tex, c.tex]; this.fboAcc = [b.fbo, c.fbo];
+    // 尺寸变了，历史纹理是全新的空内容，下一帧必须 blend=1 硬重置（accumFrames=0 即硬重置标记）
+    this.accumFrames = 0;
   };
 
   CloudRenderer.prototype.resize = function () {
@@ -634,7 +729,21 @@
     const sun = [Math.cos(se) * Math.sin(sa), Math.sin(se), Math.cos(se) * Math.cos(sa)];
     const viewMode = CloudRenderer.VIEWS[S.viewMode] || 0;
     const steps = Math.floor(36 + 64 * S.quality);
-    this.jitter = Math.random();
+    // 确定性抖动：按帧序号取 [0,1) 低差异序列（R2 风格），不再用 Math.random()。
+    // 随机 jitter 每帧独立、白噪声方差最大，TAA 累积永远收敛不干净（静止画面也在闪）；
+    // 低差异序列在保持打散 banding 的同时逐帧覆盖均匀，累积几帧后即稳定。
+    this._frameNo = (this._frameNo || 0) + 1;
+    this.jitter = (this._frameNo * 0.6180339887498949) % 1.0;
+
+    // ---- occ 漂移守卫：occ 建在 t=0 噪声空间，云体随 uWind·uTime 平移。
+    // 着色器采样换算回噪声空间补偿了整段平移，加上 worker 的 1 邻域膨胀（约 1 体素余量），
+    // 漂移 ≤1 个体素时跳步仍然安全；超过 1 体素后膨胀余量耗尽、子采样漏判会被放大，
+    // 此时逐步收紧，到 2 个体素完全退回基础步长（宁可不跳也不抽云）。
+    const driftKm = Math.hypot(wx * timeSec, wz * timeSec);
+    this.occDrift = driftKm / this.occSkip;
+    const driftGuard = Math.max(0, Math.min(1, 1 - Math.max(0, this.occDrift - 1.0)));
+    // occDirty（参数变了、新结果未回）期间同样禁用跳步，杜绝“旧占位 + 新密度”的方块缺口
+    this.occGuard = this.occDirty ? 0 : driftGuard;
 
     // ---- 直渲降级 ----
     if (this.tier === 0) {
@@ -664,7 +773,12 @@
     gl.useProgram(this.progComp);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.sceneTex); gl.uniform1i(this.uComp.uScene, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.accTex[this.accRead]); gl.uniform1i(this.uComp.uAccum, 1);
-    gl.uniform1f(this.uComp.uBlend, this.accReset ? 1.0 : Math.max(0.34, 1 / (this.accumFrames + 1)));
+    // 混合系数：下限从 0.34 降到 0.08。旧下限意味着静止时每帧仍有 34% 权重取自当前抖动帧，
+    // TAA 永远无法收敛（静态画面帧间 ~20% 像元在变 = 闪烁）；0.08 保留轻微时间响应但可收敛。
+    // 软重置（resetAccum 把 accumFrames 压到 ≤2）时首帧混合 ~0.33，快速再收敛而不全清闪屏；
+    // FBO 重建后历史纹理内容失效，此时必须 blend=1 硬重置。
+    const blend = (this.accReset && this.accumFrames === 0) ? 1.0 : Math.max(0.08, 1 / (this.accumFrames + 1));
+    gl.uniform1f(this.uComp.uBlend, blend);
     gl.uniform2f(this.uComp.uResolution, this.canvas.width, this.canvas.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
@@ -679,7 +793,8 @@
 
     // 交换并推进
     const t = this.accRead; this.accRead = this.accWrite; this.accWrite = t;
-    if (this.accReset) { this.accReset = false; this.accumFrames = 1; } else this.accumFrames++;
+    if (this.accReset) { this.accReset = false; this.accumFrames = (this.accumFrames === 0) ? 1 : this.accumFrames + 1; }
+    else this.accumFrames++;
   };
 
   CloudRenderer.prototype._empty3D = function (gl) {
@@ -725,6 +840,7 @@
     gl.uniform1f(u.uOccAvail, this.occAvail);
     gl.uniform1f(u.uOccDomX, OCC_DOM);
     gl.uniform1f(u.uOccSkip, this.occSkip);
+    gl.uniform1f(u.uOccGuard, this.occGuard == null ? 1 : this.occGuard);
     gl.uniform1f(u.uJitter, this.jitter || 0);
 
     // 剖面高度线
@@ -796,6 +912,20 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  };
+
+  // 显式释放：Worker 线程与全部 GL 对象。页面卸载或热重建时调用，避免线程/显存泄漏。
+  CloudRenderer.prototype.destroy = function () {
+    const gl = this.gl;
+    if (this.worker) { try { this.worker.terminate(); } catch (e) {} this.worker = null; }
+    const delTex = (t) => { if (t) gl.deleteTexture(t); };
+    const delFbo = (f) => { if (f) gl.deleteFramebuffer(f); };
+    delTex(this.occTex); delTex(this._e3d); delTex(this._lutTex); delTex(this.sceneTex);
+    (this.accTex || []).forEach(delTex);
+    delFbo(this.fboScene);
+    (this.fboAcc || []).forEach(delFbo);
+    this.occTex = this._e3d = this._lutTex = this.sceneTex = null;
+    this.fboScene = null; this.accTex = []; this.fboAcc = [];
   };
 
   global.CloudRenderer = CloudRenderer;
