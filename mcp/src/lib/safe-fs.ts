@@ -106,11 +106,13 @@ export interface WalkResult {
   files: string[];
   truncated: boolean;
   skipped: number;
+  warnings: string[];
 }
 
 export async function walkTextFiles(root: string, options: WalkOptions): Promise<WalkResult> {
   const safeRoot = await realpath(root);
   const files: string[] = [];
+  const warnings: string[] = [];
   let skipped = 0;
   let truncated = false;
 
@@ -118,8 +120,13 @@ export async function walkTextFiles(root: string, options: WalkOptions): Promise
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
-    } catch {
+    } catch (error) {
       skipped += 1;
+      warnings.push(
+        `Skipped unreadable directory ${displayPath(safeRoot, directory)}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -129,8 +136,10 @@ export async function walkTextFiles(root: string, options: WalkOptions): Promise
         continue;
       }
       const fullPath = resolve(directory, entry.name);
+      const relativeName = displayPath(safeRoot, fullPath);
       if (entry.isSymbolicLink()) {
         skipped += 1;
+        warnings.push(`Skipped symbolic link ${relativeName}.`);
         continue;
       }
       if (entry.isDirectory()) {
@@ -140,6 +149,7 @@ export async function walkTextFiles(root: string, options: WalkOptions): Promise
       }
       if (!entry.isFile()) {
         skipped += 1;
+        warnings.push(`Skipped non-regular file ${relativeName}.`);
         continue;
       }
       if (options.extensions && !options.extensions.has(entry.name.toLowerCase().split(".").pop() ?? "")) {
@@ -150,23 +160,35 @@ export async function walkTextFiles(root: string, options: WalkOptions): Promise
         const rel = relative(safeRoot, safePath);
         assertAllowedSegments(rel);
         const stats = await lstat(safePath);
-        if (!stats.isFile() || stats.size > 1024 * 1024) {
+        if (!stats.isFile()) {
           skipped += 1;
+          warnings.push(`Skipped non-regular file ${displayPath(safeRoot, safePath)}.`);
+          continue;
+        }
+        if (stats.size > 1024 * 1024) {
+          skipped += 1;
+          warnings.push(`Skipped file larger than 1 MiB: ${displayPath(safeRoot, safePath)}.`);
           continue;
         }
         if (files.length >= options.maxFiles) {
           truncated = true;
+          warnings.push(
+            `File scan budget of ${options.maxFiles} file(s) was exhausted; remaining files were not scanned.`,
+          );
           return;
         }
         files.push(safePath);
-      } catch {
+      } catch (error) {
         skipped += 1;
+        warnings.push(
+          `Skipped ${relativeName}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
   }
 
   await visit(safeRoot);
-  return { files, truncated, skipped };
+  return { files, truncated, skipped, warnings };
 }
 
 export function displayPath(root: string, fullPath: string): string {

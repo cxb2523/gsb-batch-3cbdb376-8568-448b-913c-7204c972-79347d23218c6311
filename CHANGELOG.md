@@ -4,6 +4,20 @@ All notable changes to GodoMaster are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `godomaster_inspect_resource_graph` now reports honest, reproducible truncation: when the file, node, or edge budget is exhausted, `stats.truncated` is true and `stats.truncatedReasons` lists each exhausted budget (`file_limit_reached`, `node_limit_reached`, `edge_limit_reached`) in trigger order, alongside the effective `stats.limits` budgets.
+- Resource graph nodes, edges, missing references, and cycles are now fully self-consistent after truncation: every edge endpoint and cycle member is an included node, all `stats.*Count` values match their list lengths, and missing statistics only cover retained nodes and edges.
+- Repeated references to the same target collapse into one edge with a `referenceCount`; repeated references to the same missing path merge into one `missing` entry while preserving every distinct source in `referencedBy`.
+- Graph output ordering is deterministic across runs: nodes, edges, missing entries, missing references, roots, and cycles are sorted with platform-independent path comparison, and cycles use a canonical rotation and closure node.
+- Edge extraction streams references one at a time so memory does not grow with the number of repeated references inside a file; reference existence checks are cached and shared by all references to the same path.
+
+### Added
+
+- `stats.missingReferenceCount` reports the total number of retained missing references, and `stats.limits` exposes the active file, node, and edge budgets.
+- Directory references, symlink escapes, unreadable files, and other skipped scan entries now produce explicit warnings instead of silently disappearing or failing the whole check; `walkTextFiles` returns the collected warnings.
+- Added resource graph unit tests for truncation reasons, retained-graph invariants, duplicate merging, deterministic output, and skipped-input warnings, plus a `mcp/verify-harness` Node script that repeats graph runs against a ~2000-file temp project and verifies output equality, count/list consistency, runtime, and peak memory.
+
 ## [2.8.0] - 2026-12-08
 
 ### Added

@@ -682,6 +682,7 @@ const resourceGraphEdgeSchema = z.object({
   file: z.string(),
   line: z.number().int(),
   exists: z.boolean(),
+  referenceCount: z.number().int().min(1),
 });
 
 export const resourceGraphOutputSchema = z.object({
@@ -707,8 +708,15 @@ export const resourceGraphOutputSchema = z.object({
     nodeCount: z.number().int(),
     edgeCount: z.number().int(),
     missingCount: z.number().int(),
+    missingReferenceCount: z.number().int(),
     cycleCount: z.number().int(),
     truncated: z.boolean(),
+    truncatedReasons: z.array(z.enum(["file_limit_reached", "node_limit_reached", "edge_limit_reached"])),
+    limits: z.object({
+      files: z.number().int(),
+      nodes: z.number().int(),
+      edges: z.number().int(),
+    }),
   }),
   warnings: stringArray,
   limitations: stringArray,
