@@ -1,0 +1,35 @@
+{
+  "name": "spell-vfx-pack",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Eight real-time spell effects in three.js (WebGPU, TSL): fireball, flame pillar, chain lightning, rock spikes, ice lances, meteor, arcane missiles and spirit blades, picked from a menu. Source, rigged mage, court and synthesised sound.",
+  "type": "module",
+  "author": "Techartist",
+  "license": "MIT",
+  "homepage": "https://iamtechartist.com/spell-vfx-pack/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iamtechartist/spell-vfx-pack.git"
+  },
+  "keywords": [
+    "threejs",
+    "webgpu",
+    "tsl",
+    "vfx",
+    "game-vfx",
+    "spell-effects",
+    "shaders",
+    "real-time",
+    "procedural"
+  ],
+  "scripts": {
+    "dev": "vite --port 5961 --strictPort --host 127.0.0.1",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.1"
+  }
+}

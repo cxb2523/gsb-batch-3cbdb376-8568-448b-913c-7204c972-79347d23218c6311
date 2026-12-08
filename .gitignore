@@ -1,0 +1,10 @@
+node_modules/
+dist/
+review/
+.claude/
+*.mp4
+*.mov
+*.webm
+.DS_Store
+# the demo film is recorded with a private capture rig on the author's machine
+tools/demo/
