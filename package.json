@@ -63,6 +63,7 @@
     "test:package": "node tools/test-package.mjs",
     "test:browser": "node tools/demo-smoke.mjs",
     "test:webgpu": "node tools/webgpu-smoke.mjs",
+    "probe:wake": "tsx tools/probe-wake.ts",
     "capture:demo": "node tools/capture-demo.mjs",
     "capture:island": "node tools/capture-island.mjs",
     "capture:island:webgl2": "node tools/capture-island.mjs --webgl2-only",

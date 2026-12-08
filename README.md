@@ -109,6 +109,13 @@ interaction.update(deltaSeconds, [
   { slot: 0, x: player.x, z: player.z, heading: player.heading },
 ]);
 
+// When two bodies can take the same slot back-to-back (no absent frame),
+// pass an `epoch` that changes with the occupant. The previous occupant's
+// wake is retired immediately so the new body never inherits it.
+interaction.update(deltaSeconds, [
+  { slot: reusedSlot, x: next.x, z: next.z, heading: next.heading, epoch: next.id },
+]);
+
 // At scene teardown.
 grass.dispose();
 interaction.dispose();
@@ -182,10 +189,25 @@ are included here.
 - No per-blade simulation state. Wake memory is a fixed body trail on the CPU.
 - Wake records are spaced by `minGhostDistance` in world units, then eased in
   over `ghostBirthDuration`; sample placement is independent of frame rate.
+  Each slot owns a fixed-size ring whose oldest sample is overwritten in
+  order, so spacing never develops frame-rate-dependent gaps even when the
+  ring wraps, and storage never grows past `ghostsPerBody`.
+- Every wake sample is owned by a `(slot, epoch)` pair. A body leaving the
+  field keeps its samples: they recover on the monotonic curve until exact
+  zero and are then retired. A slot changing occupant — either after an
+  absence or via a changed `epoch` on an occupied slot — retires the whole
+  previous epoch at once, so a reused slot can never read another body's
+  trail and two bodies can never inherit each other's wake.
+- All timestamps use double precision, so ages and the `maxAge` retirement
+  stay exact after thousands of seconds instead of drifting on a
+  single-precision clock.
 - Wake recovery uses one monotonic quintic curve while the CPU accumulates the
   trail into a compact RGBA8 directional field. It has
   no sign reversal and reaches exact zero with zero end velocity before the CPU
   retires the finite trail record, so consumers do not need a game-side cleanup.
+- The deformation texture is rebuilt from the full record set every frame and
+  is the only state the shader reads, so rendered bends always match the
+  accumulated result with no stale or frame-lagging cells.
 - Wind remains continuous through contact; the settling wake is additive and
   never hands a blade between separate hidden and visible wind states.
 - Every active footprint and wake sample contributes before the field is capped
@@ -196,6 +218,11 @@ are included here.
 - No allocations in `InteractionField.update` after construction.
 - Quality tiers decode a prefix of the same shuffled baked group.
 - The library does not own terrain, player state, renderer setup, or post effects.
+
+`npm run probe:wake` drives the field headlessly and prints reproducible
+receipts for the frame-rate parity (30/60/120 Hz over one path, with and
+without ring wrap), slot-alternation ownership, long-run convergence, and
+timeline precision guarantees.
 
 ## Performance knobs
 

@@ -22,6 +22,14 @@ export interface GrassInteractor {
   /** Selects footprints[0] or footprints[1]. */
   readonly kind?: 0 | 1;
   readonly active?: boolean;
+  /**
+   * Identity token of the body currently occupying `slot`. The trail is owned
+   * by the (slot, epoch) pair: whenever the reported epoch changes, every
+   * sample left by the previous occupant is retired immediately, so a reused
+   * slot can never read another body's wake. Omit it when a slot is guaranteed
+   * to go absent between occupants; an absence already forces a new epoch.
+   */
+  readonly epoch?: number;
 }
 
 export interface InteractionFieldConfig {
@@ -144,8 +152,20 @@ export function createInteractionField(
   const accumulation = new Float32Array(gridColumns * gridRows * 4);
   const interactors = recordTexture(interactorData, maxInteractors);
   const deformation = deformationTexture(deformationData, gridColumns, gridRows);
-  const trailData = new Float32Array(config.maxBodies * config.ghostsPerBody * 4);
-  const trailTime = new Float32Array(config.maxBodies * config.ghostsPerBody).fill(-Infinity);
+
+  // One fixed-size ring per slot. All storage is preallocated; update() never
+  // grows or reallocates it, so record counts and deformation buffers converge
+  // instead of growing over a long session.
+  const trailCount = config.maxBodies * config.ghostsPerBody;
+  const trailX = new Float64Array(trailCount);
+  const trailZ = new Float64Array(trailCount);
+  const trailHeading = new Float32Array(trailCount);
+  const trailKind = new Uint8Array(trailCount);
+  // Double precision times keep ages exact after thousands of seconds.
+  const trailTime = new Float64Array(trailCount).fill(-Infinity);
+  // Every sample belongs to one occupant epoch of its slot.
+  const trailEpoch = new Float64Array(trailCount);
+  const trailValid = new Uint8Array(trailCount);
   const lastGhostX = new Float64Array(config.maxBodies);
   const lastGhostZ = new Float64Array(config.maxBodies);
   const lastGhostHeading = new Float32Array(config.maxBodies);
@@ -156,6 +176,13 @@ export function createInteractionField(
   const ghostCursor = new Uint32Array(config.maxBodies);
   const lastObservedX = new Float64Array(config.maxBodies);
   const lastObservedZ = new Float64Array(config.maxBodies);
+  // Epoch of the body currently owning each slot, and whether an explicit
+  // epoch has ever been reported for the active occupant.
+  const slotEpoch = new Float64Array(config.maxBodies);
+  const slotEpochKnown = new Uint8Array(config.maxBodies);
+  // Monotonic epoch minted internally when a slot changes occupant without the
+  // caller supplying its own identity token.
+  let nextGeneratedEpoch = 1;
   let elapsed = 0;
   let count = 0;
 
@@ -167,6 +194,23 @@ export function createInteractionField(
       deformationData[base + 2] = 128;
       deformationData[base + 3] = 0;
     }
+  }
+
+  /**
+   * Retire every wake sample owned by this slot. Called only when the slot's
+   * occupant changes: the retired samples stop rendering immediately and can
+   * never be read by the next body. A body simply leaving the field does NOT
+   * call this; its samples stay valid and decay to zero over maxAge.
+   */
+  function purgeSlot(slot: number): void {
+    const base = slot * config.ghostsPerBody;
+    for (let ghost = 0; ghost < config.ghostsPerBody; ghost++) {
+      trailValid[base + ghost] = 0;
+      trailTime[base + ghost] = -Infinity;
+    }
+    ghostCursor[slot] = 0;
+    lastGhostValid[slot] = 0;
+    slotEpochKnown[slot] = 0;
   }
 
   function accumulate(
@@ -251,10 +295,16 @@ export function createInteractionField(
   function reset(): void {
     elapsed = 0;
     count = 0;
+    nextGeneratedEpoch = 1;
     ghostCursor.fill(0);
     interactorData.fill(0);
-    trailData.fill(0);
+    trailX.fill(0);
+    trailZ.fill(0);
+    trailHeading.fill(0);
+    trailKind.fill(0);
     trailTime.fill(-Infinity);
+    trailEpoch.fill(0);
+    trailValid.fill(0);
     lastGhostX.fill(0);
     lastGhostZ.fill(0);
     lastGhostHeading.fill(0);
@@ -264,6 +314,8 @@ export function createInteractionField(
     lastObservedZ.fill(0);
     activeSlots.fill(0);
     presentSlots.fill(0);
+    slotEpoch.fill(0);
+    slotEpochKnown.fill(0);
     clearDeformation();
     interactors.needsUpdate = true;
     deformation.needsUpdate = true;
@@ -288,12 +340,38 @@ export function createInteractionField(
         if (body.active === false || body.slot < 0 || body.slot >= config.maxBodies) continue;
         presentSlots[body.slot] = 1;
       }
+
+      // Departure: the slot's occupant is gone. Its samples stay valid so the
+      // wake keeps recovering on its own; only the deposition anchors die so a
+      // later occupant cannot continue the previous body's trail.
       for (let slot = 0; slot < config.maxBodies; slot++) {
         if (presentSlots[slot] !== 0 || activeSlots[slot] === 0) continue;
         activeSlots[slot] = 0;
         lastGhostValid[slot] = 0;
-        for (let ghost = 0; ghost < config.ghostsPerBody; ghost++) {
-          trailTime[slot * config.ghostsPerBody + ghost] = -Infinity;
+        slotEpochKnown[slot] = 0;
+      }
+
+      // Resolve occupant identity. A slot is new either after an absence or
+      // when the caller reports a new epoch on a continuously occupied slot.
+      for (let bodyIndex = 0; bodyIndex < bodies.length; bodyIndex++) {
+        const body = bodies[bodyIndex]!;
+        if (body.active === false || body.slot < 0 || body.slot >= config.maxBodies) continue;
+        const slot = body.slot;
+        if (activeSlots[slot] === 0) {
+          // Fresh occupant after an absence: retire the previous body's wake.
+          purgeSlot(slot);
+          activeSlots[slot] = 1;
+          slotEpoch[slot] = body.epoch ?? nextGeneratedEpoch++;
+          slotEpochKnown[slot] = body.epoch === undefined ? 0 : 1;
+        } else if (
+          body.epoch !== undefined
+          && (slotEpochKnown[slot] === 0 || body.epoch !== slotEpoch[slot])
+        ) {
+          // Same slot, different body, no absence between them.
+          purgeSlot(slot);
+          activeSlots[slot] = 1;
+          slotEpoch[slot] = body.epoch;
+          slotEpochKnown[slot] = 1;
         }
       }
 
@@ -322,27 +400,28 @@ export function createInteractionField(
           let anchorDz = body.z - lastGhostZ[bodySlot]!;
           let anchorDistance = Math.hypot(anchorDx, anchorDz);
           while (anchorDistance + config.minGhostDistance * 1e-4 >= config.minGhostDistance) {
+            // Strict ring semantics: the cursor always targets the oldest
+            // sample, which is overwritten unconditionally. Deposition points
+            // are therefore spaced exactly minGhostDistance apart regardless
+            // of frame rate, and storage never grows past ghostsPerBody.
             const cursor = ghostCursor[bodySlot]! % config.ghostsPerBody;
             const trail = bodySlot * config.ghostsPerBody + cursor;
-            const existingAge = elapsed - trailTime[trail]!;
-            if (existingAge >= config.maxAge) {
-              trailData[trail * 4] = lastGhostX[bodySlot]!;
-              trailData[trail * 4 + 1] = lastGhostZ[bodySlot]!;
-              trailData[trail * 4 + 2] = lastGhostHeading[bodySlot]!;
-              trailData[trail * 4 + 3] = lastGhostKind[bodySlot]!;
-              const directionX = anchorDx / anchorDistance;
-              const directionZ = anchorDz / anchorDistance;
-              const crossingX = lastGhostX[bodySlot]! + directionX * config.minGhostDistance;
-              const crossingZ = lastGhostZ[bodySlot]! + directionZ * config.minGhostDistance;
-              const alongFrame = frameDistance > 0
-                ? ((crossingX - previousX) * frameDx + (crossingZ - previousZ) * frameDz)
-                  / (frameDistance * frameDistance)
-                : 1;
-              trailTime[trail] = elapsed - Math.max(0, dt) * (1 - clamp(alongFrame, 0, 1));
-              ghostCursor[bodySlot] = ghostCursor[bodySlot]! + 1;
-            }
             const directionX = anchorDx / anchorDistance;
             const directionZ = anchorDz / anchorDistance;
+            const crossingX = lastGhostX[bodySlot]! + directionX * config.minGhostDistance;
+            const crossingZ = lastGhostZ[bodySlot]! + directionZ * config.minGhostDistance;
+            const alongFrame = frameDistance > 0
+              ? ((crossingX - previousX) * frameDx + (crossingZ - previousZ) * frameDz)
+                / (frameDistance * frameDistance)
+              : 1;
+            trailX[trail] = lastGhostX[bodySlot]!;
+            trailZ[trail] = lastGhostZ[bodySlot]!;
+            trailHeading[trail] = lastGhostHeading[bodySlot]!;
+            trailKind[trail] = lastGhostKind[bodySlot]!;
+            trailEpoch[trail] = slotEpoch[bodySlot]!;
+            trailValid[trail] = 1;
+            trailTime[trail] = elapsed - Math.max(0, dt) * (1 - clamp(alongFrame, 0, 1));
+            ghostCursor[bodySlot] = ghostCursor[bodySlot]! + 1;
             lastGhostX[bodySlot] = lastGhostX[bodySlot]! + directionX * config.minGhostDistance;
             lastGhostZ[bodySlot] = lastGhostZ[bodySlot]! + directionZ * config.minGhostDistance;
             lastGhostHeading[bodySlot] = body.heading;
@@ -359,24 +438,38 @@ export function createInteractionField(
       count = 0;
       interactorData.fill(0);
       clearDeformation();
+
+      // Live footprints first.
       for (let bodyIndex = 0; bodyIndex < bodies.length; bodyIndex++) {
         const body = bodies[bodyIndex]!;
         if (body.active === false || body.slot < 0 || body.slot >= config.maxBodies) continue;
         accumulate(body.x, body.z, body.heading, body.kind ?? 0, 0, true);
+      }
+
+      // Every valid sample of every slot - including slots whose body already
+      // left - is accumulated until its age reaches maxAge and the recovery
+      // curve has returned exactly to zero. Validity plus the epoch stamp make
+      // ownership strict: purging a slot on occupant change invalidates the
+      // whole previous epoch in one pass.
+      for (let slot = 0; slot < config.maxBodies; slot++) {
+        const base = slot * config.ghostsPerBody;
         for (let ghost = 0; ghost < config.ghostsPerBody; ghost++) {
-          const trail = body.slot * config.ghostsPerBody + ghost;
+          const trail = base + ghost;
+          if (trailValid[trail] === 0) continue;
           const age = elapsed - trailTime[trail]!;
           if (age < 0 || age > config.maxAge) continue;
+          if (activeSlots[slot] !== 0 && trailEpoch[trail]! !== slotEpoch[slot]!) continue;
           accumulate(
-            trailData[trail * 4]!,
-            trailData[trail * 4 + 1]!,
-            trailData[trail * 4 + 2]!,
-            trailData[trail * 4 + 3] === 1 ? 1 : 0,
+            trailX[trail]!,
+            trailZ[trail]!,
+            trailHeading[trail]!,
+            trailKind[trail] === 1 ? 1 : 0,
             age,
             false,
           );
         }
       }
+
       finalizeDeformation();
       interactors.needsUpdate = true;
       deformation.needsUpdate = true;
