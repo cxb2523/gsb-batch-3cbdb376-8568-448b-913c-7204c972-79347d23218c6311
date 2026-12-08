@@ -372,6 +372,17 @@ class BatchBucket {
         return this.geoIdByAssetPart.size;
     }
 
+    /** True once both the geometry table and the instance table are empty — the bucket is pure overhead. */
+    get isEmpty(): boolean {
+        return this.geoIdByAssetPart.size === 0 && this.activeInstances === 0;
+    }
+
+    /** True when deleted geometry ranges leave reclaimable dead space in the GPU vertex/index buffers. */
+    get hasDeadGeometrySpace(): boolean {
+        return this.usedVertices > this.liveVertices
+            || (this.maxIndices - this.mesh.unusedIndexCount) > this.liveIndices;
+    }
+
     get usedVertices(): number {
         return this.maxVertices - this.mesh.unusedVertexCount;
     }
@@ -460,6 +471,16 @@ class BatchBucket {
     deleteGeometry(assetPartKey: string): void {
         const geoId = this.geoIdByAssetPart.get(assetPartKey);
         if (geoId === undefined) return;
+        // BatchedMesh.deleteGeometry() also force-deletes every live instance referencing the
+        // geometry. Track those removals so the bucket counter never drifts from the GPU state.
+        const infoList = this.mesh as unknown as {
+            _instanceInfo?: { active: boolean; geometryIndex: number }[];
+        };
+        let removedInstances = 0;
+        for (const info of infoList._instanceInfo ?? []) {
+            if (info.active && info.geometryIndex === geoId) removedInstances++;
+        }
+        this.activeInstances = Math.max(0, this.activeInstances - removedInstances);
         this.mesh.deleteGeometry(geoId);
         this.geoIdByAssetPart.delete(assetPartKey);
         const st = this.geoStatsByAssetPart.get(assetPartKey);
@@ -569,6 +590,7 @@ export class RenderBatchPool {
     private readonly buckets = new Map<string, BatchBucket>();
     private readonly bucketsByBaseKey = new Map<string, BatchBucket[]>();
     private readonly liveHandles = new Set<BatchHandle>();
+    private readonly handlesByAsset = new Map<string, Set<BatchHandle>>();
 
     constructor(parent: T.Group, options: RenderBatchPoolOptions = {}) {
         this.parent = parent;
@@ -687,24 +709,32 @@ export class RenderBatchPool {
     unregisterAsset(assetId: string): void {
         const parts = this.assets.get(assetId);
         if (!parts) return;
+
+        // Dispose every live instance of this asset first; otherwise BatchedMesh.deleteGeometry()
+        // would silently remove the underlying instances and desync the pool's instance stats.
+        const live = this.handlesByAsset.get(assetId);
+        if (live) {
+            for (const handle of Array.from(live)) handle.dispose();
+            this.handlesByAsset.delete(assetId);
+        }
+
         for (let i = 0; i < parts.length; i++) {
             const assetPartKey = `${assetId}#${i}`;
             for (const bucket of Array.from(this.buckets.values())) {
                 if (!bucket.hasGeometry(assetPartKey)) continue;
                 bucket.deleteGeometry(assetPartKey);
-                // Reclaim empty overflow buckets so streaming tiles never accumulate ghost draw calls
-                if (bucket.geometryCount === 0 && bucket.instanceCount === 0) {
-                    const group = this.bucketsByBaseKey.get(bucket.baseKey);
-                    if (group && group.length > 1) {
-                        const idx = group.indexOf(bucket);
-                        if (idx >= 0) group.splice(idx, 1);
-                        this.buckets.delete(bucket.key);
-                        bucket.dispose();
-                    }
-                }
+                // Compact fragmented dead geometry ranges so the freed vertex/index space becomes
+                // reusable instead of accumulating across repeated load/unload cycles.
+                if (bucket.hasDeadGeometrySpace) bucket.optimize();
             }
         }
         this.assets.delete(assetId);
+
+        // Reclaim every bucket that no longer holds geometry or instances — including the last
+        // remaining bucket of a group — so bucket count falls back with the live load.
+        for (const bucket of Array.from(this.buckets.values())) {
+            if (bucket.isEmpty) this.releaseBucket(bucket);
+        }
     }
 
     spawn(assetId: string, matrix: T.Matrix4, opts: BatchSpawnOptions = {}): BatchHandle {
@@ -731,12 +761,22 @@ export class RenderBatchPool {
         const migrateToCell = (nextCellX: number, nextCellZ: number, nextMatrix: T.Matrix4) => {
             cellX = nextCellX;
             cellZ = nextCellZ;
+            const vacatedBuckets = new Set<BatchBucket>();
             for (const s of slots) {
-                s.bucket.deleteInstance(s.instanceId);
+                const prevBucket = s.bucket;
+                prevBucket.deleteInstance(s.instanceId);
+                vacatedBuckets.add(prevBucket);
                 const nextBucket = this.acquireBucket(s.part, cellX, cellZ, s.assetPartKey);
                 const geoId = nextBucket.ensureGeometry(s.assetPartKey, s.part);
                 s.bucket = nextBucket;
                 s.instanceId = nextBucket.addInstance(geoId, nextMatrix, visible, s.part.isInk ? null : currentColor);
+            }
+            // Cross-cell migration leaves fully-vacated buckets behind; release them immediately so
+            // moving away and back again never accumulates ghost batches at old positions. Buckets
+            // with zero instances are safe to drop even if they still hold geometry — the geometry
+            // is re-added lazily by ensureGeometry() whenever an instance returns to that cell.
+            for (const b of vacatedBuckets) {
+                if (b.instanceCount === 0) this.releaseBucket(b);
             }
         };
 
@@ -778,13 +818,29 @@ export class RenderBatchPool {
             dispose: () => {
                 if (disposed) return;
                 disposed = true;
-                for (const s of slots) s.bucket.deleteInstance(s.instanceId);
+                const vacatedBuckets = new Set<BatchBucket>();
+                for (const s of slots) {
+                    s.bucket.deleteInstance(s.instanceId);
+                    vacatedBuckets.add(s.bucket);
+                }
                 slots.length = 0;
                 this.liveHandles.delete(handle);
+                this.handlesByAsset.get(assetId)?.delete(handle);
+                // Last instance out of a bucket releases it (and its GPU geometry) instead of
+                // leaving an empty BatchedMesh that costs a draw call and VRAM forever.
+                for (const b of vacatedBuckets) {
+                    if (b.instanceCount === 0) this.releaseBucket(b);
+                }
             },
         };
 
         this.liveHandles.add(handle);
+        let assetHandles = this.handlesByAsset.get(assetId);
+        if (!assetHandles) {
+            assetHandles = new Set();
+            this.handlesByAsset.set(assetId, assetHandles);
+        }
+        assetHandles.add(handle);
         return handle;
     }
 
@@ -815,10 +871,22 @@ export class RenderBatchPool {
     dispose(): void {
         for (const h of Array.from(this.liveHandles)) h.dispose();
         this.liveHandles.clear();
+        this.handlesByAsset.clear();
         for (const b of this.buckets.values()) b.dispose();
         this.buckets.clear();
         this.bucketsByBaseKey.clear();
         this.assets.clear();
+    }
+
+    private releaseBucket(bucket: BatchBucket): void {
+        const group = this.bucketsByBaseKey.get(bucket.baseKey);
+        if (group) {
+            const idx = group.indexOf(bucket);
+            if (idx >= 0) group.splice(idx, 1);
+            if (group.length === 0) this.bucketsByBaseKey.delete(bucket.baseKey);
+        }
+        this.buckets.delete(bucket.key);
+        bucket.dispose();
     }
 
     private acquireBucket(part: ExpandedPart, cellX: number, cellZ: number, assetPartKey: string): BatchBucket {
@@ -839,9 +907,15 @@ export class RenderBatchPool {
                 return b;
             }
         }
-        // 3. Allocate a new overflow bucket under the GPU policy budget
-        const subIdx = group.length;
-        const fullKey = subIdx === 0 ? baseKey : `${baseKey}#${subIdx}`;
+        // 3. Allocate a new overflow bucket under the GPU policy budget.
+        // Probe unique full keys: previously reclaimed buckets leave gaps in the sub-index sequence,
+        // so group.length alone can collide with a still-live bucket's key (Map overwrite => ghost batch).
+        let subIdx = group.length;
+        let fullKey = subIdx === 0 ? baseKey : `${baseKey}#${subIdx}`;
+        while (this.buckets.has(fullKey)) {
+            subIdx++;
+            fullKey = `${baseKey}#${subIdx}`;
+        }
         const created = new BatchBucket(this.parent, fullKey, baseKey, part, cellX, cellZ, this.policy, this.perObjectFrustumCulled);
         this.buckets.set(fullKey, created);
         group.push(created);

@@ -341,4 +341,361 @@ describe('SR0 · Vertecs Smart Render Layer (MaterialRegistry + RenderBatchPool 
         mat.dispose();
         plane.dispose();
     });
+
+    // ── Instance consistency & resource reclamation regression suite ──────────────
+    const countGpuInstances = (parent: T.Group): number => {
+        let n = 0;
+        for (const c of parent.children) {
+            const bm = c as T.BatchedMesh;
+            if (bm.isBatchedMesh) n += bm.instanceCount;
+        }
+        return n;
+    };
+
+    const countActiveInstanceRecords = (parent: T.Group): number => {
+        let n = 0;
+        for (const c of parent.children) {
+            const bm = c as unknown as T.BatchedMesh & {
+                _instanceInfo: { active: boolean }[];
+            };
+            if (!bm.isBatchedMesh) continue;
+            for (const info of bm._instanceInfo) if (info.active) n++;
+        }
+        return n;
+    };
+
+    const registerSimpleBox = (pool: RenderBatchPool, id: string, geo: T.BufferGeometry, mat: T.Material) => {
+        pool.registerAsset({
+            id,
+            parts: [{ geometry: geo, materialKey: 'simple:box', material: mat, castShadow: true }],
+        });
+    };
+
+    it('cross-cell migration removes the old-position instance and never duplicates or ghosts', () => {
+        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        const mat = new T.MeshBasicMaterial();
+        registerSimpleBox(pool, 'box', geo, mat);
+
+        const h = pool.spawn('box', new T.Matrix4().makeTranslation(0, 0, 0));
+        const homeBuckets = pool.stats().bucketCount;
+
+        for (let round = 0; round < 12; round++) {
+            h.setPose(5000, 0, 0); // distant cell
+            // While away: exactly one live GPU instance, none left at the origin cell.
+            expect(pool.stats().instanceCount).toBe(1);
+            expect(countGpuInstances(parent)).toBe(1);
+            expect(countActiveInstanceRecords(parent)).toBe(1);
+
+            h.setPose(0, 0, 0); // back home
+            const st = pool.stats();
+            expect(st.instanceCount).toBe(1);
+            expect(countGpuInstances(parent)).toBe(1);
+            expect(countActiveInstanceRecords(parent)).toBe(1);
+            // Steady-state bucket count must not drift across repeated far-and-back cycles.
+            expect(st.bucketCount).toBe(homeBuckets);
+        }
+
+        h.dispose();
+        expect(pool.stats().instanceCount).toBe(0);
+        expect(countGpuInstances(parent)).toBe(0);
+        expect(pool.stats().bucketCount).toBe(0);
+        expect(parent.children.length).toBe(0);
+
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
+
+    it('visibility toggles survive cross-cell migration and stay independent per handle', () => {
+        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        const mat = new T.MeshBasicMaterial();
+        registerSimpleBox(pool, 'box', geo, mat);
+
+        const visible = (id: number) => {
+            const bm = parent.children[0] as unknown as T.BatchedMesh & {
+                _instanceInfo: { visible: boolean; active: boolean }[];
+            };
+            return bm._instanceInfo[id]?.visible;
+        };
+
+        const h1 = pool.spawn('box', new T.Matrix4().makeTranslation(0, 0, 0));
+        const h2 = pool.spawn('box', new T.Matrix4().makeTranslation(1, 0, 0));
+        h1.setVisible(false);
+        expect(visible(0)).toBe(false);
+        expect(visible(1)).toBe(true);
+
+        h1.setPose(5000, 0, 0); // migrate while hidden
+        let hiddenFound = false;
+        let visibleFound = false;
+        for (const c of parent.children) {
+            const bm = c as unknown as T.BatchedMesh & {
+                _instanceInfo: { visible: boolean; active: boolean }[];
+            };
+            if (!bm.isBatchedMesh) continue;
+            for (const info of bm._instanceInfo) {
+                if (!info.active) continue;
+                if (info.visible) visibleFound = true;
+                else hiddenFound = true;
+            }
+        }
+        expect(hiddenFound).toBe(true);
+        expect(visibleFound).toBe(true);
+
+        h1.setVisible(true);
+        h1.setPose(0, 0, 0); // migrate back and re-show
+        expect(pool.stats().instanceCount).toBe(2);
+        for (const c of parent.children) {
+            const bm = c as unknown as T.BatchedMesh & {
+                _instanceInfo: { visible: boolean; active: boolean }[];
+            };
+            if (!bm.isBatchedMesh) continue;
+            for (const info of bm._instanceInfo) if (info.active) expect(info.visible).toBe(true);
+        }
+
+        h1.dispose();
+        h2.dispose();
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
+
+    it('repeated load/unload cycles release all buckets and GPU resources (no monotonic growth)', () => {
+        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        const mat = new T.MeshBasicMaterial();
+
+        const peak: { buckets: number; meshes: number } = { buckets: 0, meshes: 0 };
+        for (let round = 0; round < 15; round++) {
+            const id = `stream_model_${round % 4}`;
+            registerSimpleBox(pool, id, geo, mat);
+            const handles = [];
+            for (let i = 0; i < 6; i++) {
+                handles.push(pool.spawn(id, new T.Matrix4().makeTranslation(i * 5, 0, (round % 5) * 500)));
+            }
+            peak.buckets = Math.max(peak.buckets, pool.stats().bucketCount);
+            peak.meshes = Math.max(peak.meshes, parent.children.length);
+
+            for (const hh of handles) hh.dispose();
+            pool.unregisterAsset(id);
+
+            const st = pool.stats();
+            expect(st.instanceCount).toBe(0);
+            expect(st.assetCount).toBe(0);
+            expect(st.bucketCount).toBe(0);
+            expect(countGpuInstances(parent)).toBe(0);
+            expect(parent.children.length).toBe(0);
+        }
+        expect(peak.buckets).toBeGreaterThan(0); // sanity: load phase really allocated
+        expect(peak.meshes).toBeGreaterThan(0);
+
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
+
+    it('unregisterAsset force-disposes live handles and keeps instance stats truthful', () => {
+        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        const mat = new T.MeshBasicMaterial();
+        registerSimpleBox(pool, 'box', geo, mat);
+
+        const handles = [0, 1, 2].map((i) =>
+            pool.spawn('box', new T.Matrix4().makeTranslation(i * 5, 0, 0)),
+        );
+        expect(pool.stats().instanceCount).toBe(3);
+        expect(countGpuInstances(parent)).toBe(3);
+
+        // Unregister while handles are still alive — they must be disposed, not become ghosts.
+        pool.unregisterAsset('box');
+        expect(pool.stats().instanceCount).toBe(0);
+        expect(pool.stats().assetCount).toBe(0);
+        expect(countGpuInstances(parent)).toBe(0);
+        expect(countActiveInstanceRecords(parent)).toBe(0);
+        expect(pool.stats().bucketCount).toBe(0);
+
+        // Disposing an already-reclaimed handle is a safe no-op.
+        for (const h of handles) expect(() => h.dispose()).not.toThrow();
+
+        // The asset can be re-registered and spawned cleanly afterwards.
+        registerSimpleBox(pool, 'box', geo, mat);
+        const h2 = pool.spawn('box', new T.Matrix4().makeTranslation(0, 0, 0));
+        expect(pool.stats().instanceCount).toBe(1);
+        expect(countGpuInstances(parent)).toBe(1);
+        h2.dispose();
+        pool.unregisterAsset('box');
+        expect(pool.stats().bucketCount).toBe(0);
+
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
+
+    it('overflow bucket sub-indices stay unique after reclaim cycles (no fullKey Map overwrite)', () => {
+        const parent = new T.Group();
+        // Tiny vertex budget forces multiple overflow buckets per cell group.
+        const pool = new RenderBatchPool(parent, {
+            cellSize: 4096,
+            initialMaxVertices: 64,
+            initialMaxIndices: 128,
+            initialMaxInstances: 64,
+            maxBucketVertices: 40,
+        });
+        const geo = new T.BoxGeometry(1, 1, 1); // 24 positions
+        const mat = new T.MeshBasicMaterial();
+
+        for (let round = 0; round < 10; round++) {
+            const ids: string[] = [];
+            const handles: ReturnType<RenderBatchPool['spawn']>[] = [];
+            for (let a = 0; a < 5; a++) {
+                const id = `asset_${round}_${a}`;
+                ids.push(id);
+                registerSimpleBox(pool, id, geo, mat);
+                for (let i = 0; i < 3; i++) {
+                    handles.push(pool.spawn(id, new T.Matrix4().makeTranslation(i, 0, 0)));
+                }
+            }
+            // Every live handle must still resolve through a distinct, reachable bucket instance.
+            const st = pool.stats();
+            expect(st.instanceCount).toBe(handles.length);
+            expect(st.buckets.reduce((sum, b) => sum + b.instances, 0)).toBe(handles.length);
+            expect(st.buckets.length).toBe(new Set(st.buckets.map((b) => b.key)).size);
+
+            for (const h of handles) h.dispose();
+            for (const id of ids) pool.unregisterAsset(id);
+            expect(pool.stats().bucketCount).toBe(0);
+            expect(parent.children.length).toBe(0);
+        }
+
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
+
+    it('draws geometry with missing optional attributes and pads bounds for vertex displacement', () => {
+        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const registry = new MaterialRegistry(256, createMockUberMat);
+        const profile = registry.registerSolidProfile('padded', { cat: 1, soft: 0.1 });
+
+        // Non-indexed geometry stripped of uv/normal/color: normalization must fill every
+        // schema-required attribute instead of letting BatchedMesh validation reject it.
+        const geo = new T.BoxGeometry(1, 1, 1).toNonIndexed();
+        geo.deleteAttribute('uv');
+        geo.deleteAttribute('normal');
+        pool.registerAsset({
+            id: 'stripped',
+            parts: [{ geometry: geo, ...profile, boundsPadding: 0.75, castShadow: true }],
+        });
+
+        expect(() => pool.spawn('stripped', new T.Matrix4())).not.toThrow();
+        const bm = parent.children[0] as T.BatchedMesh;
+        const sphere = new T.Sphere();
+        bm.getBoundingSphereAt(0, sphere);
+        // Raw box half-diagonal ≈ 0.866; padding must enlarge the culling sphere beyond it.
+        expect(sphere.radius).toBeGreaterThan(0.866 + 0.74);
+        const g = bm.geometry;
+        expect(g.getAttribute('uv')).toBeDefined();
+        expect(g.getAttribute('normal')).toBeDefined();
+        expect(g.getIndex()).not.toBeNull();
+
+        pool.dispose();
+        registry.dispose();
+        geo.dispose();
+    });
+
+    it('reclaims every per-part bucket (main + ink) for multi-part assets across moves and unload', () => {
+        const parent = new T.Group();
+        const outlineMat = createMockOutlineMat();
+        const pool = new RenderBatchPool(parent, {
+            cellSize: 100,
+            outlineMaterialFactory: () => outlineMat,
+        });
+        const registry = new MaterialRegistry(256, createMockUberMat);
+        const profile = registry.registerSolidProfile('multipart', { cat: 1, soft: 0.1 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        pool.registerAsset({
+            id: 'mp',
+            parts: [{ geometry: geo, ...profile, ink: true, castShadow: true, category: 'models' }],
+        });
+
+        const h = pool.spawn('mp', new T.Matrix4().makeTranslation(0, 0, 0));
+        expect(pool.stats().bucketCount).toBe(2); // main + ink hull
+        expect(countGpuInstances(parent)).toBe(2);
+
+        for (let i = 0; i < 8; i++) {
+            h.setPose(5000, 0, 0);
+            expect(pool.stats().instanceCount).toBe(1);
+            expect(countGpuInstances(parent)).toBe(2); // one instance per part bucket
+            h.setPose(0, 0, 0);
+            expect(pool.stats().bucketCount).toBe(2); // steady state, no accumulation
+            expect(countGpuInstances(parent)).toBe(2);
+        }
+
+        h.dispose();
+        expect(pool.stats().bucketCount).toBe(0);
+        expect(parent.children.length).toBe(0);
+
+        // Re-spawn after full teardown: geometry is rebuilt cleanly in fresh buckets.
+        const h2 = pool.spawn('mp', new T.Matrix4().makeTranslation(0, 0, 0));
+        expect(pool.stats().bucketCount).toBe(2);
+        expect(countGpuInstances(parent)).toBe(2);
+        h2.dispose();
+        pool.unregisterAsset('mp');
+        expect(pool.stats().bucketCount).toBe(0);
+
+        pool.dispose();
+        registry.dispose();
+        outlineMat.dispose();
+        geo.dispose();
+    });
+
+    it('evaluates per-instance frustum culling independently for the shadow and main cameras', () => {        const parent = new T.Group();
+        const pool = new RenderBatchPool(parent, { cellSize: 100 });
+        const geo = new T.BoxGeometry(1, 1, 1);
+        const mat = new T.MeshBasicMaterial();
+        registerSimpleBox(pool, 'box', geo, mat);
+        const h = pool.spawn('box', new T.Matrix4().makeTranslation(0, 0, 0));
+
+        const bm = parent.children[0] as T.BatchedMesh;
+        expect(bm.frustumCulled).toBe(false); // outer cull off so onBeforeRender runs per pass
+        expect(bm.perObjectFrustumCulled).toBe(true);
+
+        const mainCam = new T.PerspectiveCamera(45, 1, 0.5, 50);
+        mainCam.position.set(100, 10, 100);
+        mainCam.lookAt(120, 0, 120); // looking away from the origin
+        mainCam.updateMatrixWorld(true);
+        mainCam.updateProjectionMatrix();
+
+        const sunCam = new T.OrthographicCamera(-40, 40, 40, -40, 1, 100);
+        sunCam.position.set(0, 40, 0);
+        sunCam.lookAt(0, 0, 0); // covers the origin
+        sunCam.updateMatrixWorld(true);
+        sunCam.updateProjectionMatrix();
+
+        const fakeRenderer = {} as T.WebGLRenderer;
+        const fakeScene = new T.Scene();
+        const meshInternal = bm as unknown as { _multiDrawCount: number };
+
+        bm.onBeforeRender(fakeRenderer, fakeScene, mainCam, bm.geometry, bm.material as T.Material, null as unknown as T.Group);
+        expect(meshInternal._multiDrawCount).toBe(0); // culled from main view…
+
+        bm.onBeforeRender(fakeRenderer, fakeScene, sunCam, bm.geometry, bm.material as T.Material, null as unknown as T.Group);
+        expect(meshInternal._multiDrawCount).toBe(1); // …but still drawn into the shadow map
+
+        // Hiding the instance removes it from both passes.
+        h.setVisible(false);
+        bm.onBeforeRender(fakeRenderer, fakeScene, sunCam, bm.geometry, bm.material as T.Material, null as unknown as T.Group);
+        expect(meshInternal._multiDrawCount).toBe(0);
+
+        h.dispose();
+        pool.dispose();
+        geo.dispose();
+        mat.dispose();
+    });
 });

@@ -109,6 +109,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:batch-stress": "vitest run test/batchLifecycle.endurance.test.ts test/renderBatchPool.test.ts",
+    "stress:batch": "bash scripts/stress-batch-lifecycle.sh",
     "bench": "vitest run --config vitest.bench.config.ts",
     "check": "npm run typecheck && npm test",
     "prepublishOnly": "npm run check && npm run build",
