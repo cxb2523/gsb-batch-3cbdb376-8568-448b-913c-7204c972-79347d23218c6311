@@ -33,8 +33,16 @@ void main() {
  * @param {boolean} options.autoInit          Call `this.init` in constructor; default: `true`
  * @param {Number} options.timestep           Target duration between frames (in milliseconds); default: `1 / 60 * 1000`, i.e. 60fps
  * @param {boolean} options.pixelate          If `true`, uses `GL_NEAREST` and `image-rendering: pixelated`; default: `true`
- * @param {string} options.vertex            Vertex shader source; default: a functional pass-through
- * @param {string} options.fragment          Fragment shader source; default: a functional pass-through
+ * @param {string} options.vertex             Vertex shader source; default: a functional pass-through
+ * @param {string} options.fragment           Fragment shader source; default: a functional pass-through
+ *
+ * Lifecycle notes:
+ * - Only one instance draws at a time: calling `init()` destroys every other
+ *   live instance, so the latest instance is the only visible/refreshing output.
+ * - Use `setSource(el)` to switch sources without a page refresh; size, ratio,
+ *   texture, and mouse/touch coordinate mapping are all recomputed.
+ * - Use `stop()`/`start()` to pause/resume the main loop, and `destroy()` to
+ *   fully tear down (DOM, styles, event listeners, frame callbacks, GL resources).
  */
 export default class WebGLazy {
 	constructor({
@@ -67,6 +75,8 @@ export default class WebGLazy {
 		this.pixelate = pixelate;
 		this.vertex = vertex;
 		this.fragment = fragment;
+		this.initialized = false;
+		this.running = false;
 		if (autoInit) {
 			this.init();
 		}
@@ -87,6 +97,28 @@ export default class WebGLazy {
 			throw 'Couldn\'t find an element from ' + this.sources + ' to use as a source';
 		}
 		return sources[0];
+	}
+	/**
+	 * Determines the pixel size of a source element,
+	 * using the property appropriate for its tag
+	 * @param {HTMLElement} source
+	 * @return {{x: Number, y: Number}} Source size in pixels
+	 */
+	getSourceSize(source) {
+		var x = 0;
+		var y = 0;
+		if (source) {
+			if (source.tagName === 'VIDEO') {
+				x = source.videoWidth;
+				y = source.videoHeight;
+			} else if (source.tagName === 'IMG') {
+				x = source.naturalWidth;
+				y = source.naturalHeight;
+			}
+			x = x || source.width || source.clientWidth || parseInt(source.style && source.style.width, 10) || 0;
+			y = y || source.height || source.clientHeight || parseInt(source.style && source.style.height, 10) || 0;
+		}
+		return { x: x, y: y };
 	}
 	/**
 	 * Inserts the stylesheet into the document head
@@ -120,7 +152,7 @@ ${this.pixelate ? `
 	image-rendering: optimizeSpeed;
 	image-rendering: -webkit-crisp-edges;
 	image-rendering: -moz-crisp-edges;
-	image-rendering: -o-crisp-edges; 
+	image-rendering: -o-crisp-edges;
 	image-rendering: crisp-edges;
 	image-rendering: -webkit-optimize-contrast;
 	image-rendering: optimize-contrast;
@@ -135,26 +167,34 @@ ${this.pixelate ? `
 	right:-1000%;
 	bottom:0;
 
-			${this.hideSource ? ' visibility: visible!important;' : ''}
-			${this.scaleMode === this.constructor.SCALE_MODES.MULTIPLES ? `
+		${this.hideSource ? 'visibility: visible!important;' : ''}
+		${this.scaleMode === this.constructor.SCALE_MODES.MULTIPLES ? `
 	transition:
 		width  0.2s cubic-bezier(0.22, 1.84, 0.88, 0.77),
 		height 0.2s cubic-bezier(0.22, 1.84, 0.88, 0.77);` : ''}
-};`;
+	};`;
 	}
 	/**
 	 * Initializes the API
-	 * This needs to be called once, after which the main loop will maintain itself
+	 * This needs to be called once, after which the main loop will maintain itself.
+	 * Only one instance may be live at a time: any other live instances are
+	 * destroyed here so their loops, DOM, and GL resources are released.
 	 */
 	init() {
+		if (this.initialized) {
+			return;
+		}
+		// supersede any previously started instances so that
+		// only the latest output is visible and refreshing
+		this.constructor.instances.slice().forEach(instance => {
+			if (instance !== this) {
+				instance.destroy();
+			}
+		});
+		this.constructor.instances.push(this);
+		this.initialized = true;
 		// determine size/ratio from source
-		this.size = {
-			x: this.source.width || this.source.style.width,
-			y: this.source.height || this.source.style.height
-		};
-		this.size.x *= this.scaleMultiplier || 1;
-		this.size.y *= this.scaleMultiplier || 1;
-		this.ratio = this.size.x / this.size.y;
+		this.updateSizeFromSource();
 		// insert stylesheet
 		this.insertStylesheet();
 		// create canvasContainer
@@ -188,9 +228,9 @@ ${this.pixelate ? `
 			this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.vertexBuffer);
 			this.gl.bufferData(this.gl.ARRAY_BUFFER, this.vertices, this.gl.STATIC_DRAW);
 			// create textures
-			this.textureSource = new Texture(this.source, 0, this.pixelate);
+			this.textureSource = new Texture(this.gl, this.source, 0, this.pixelate);
 			if (!this.disableFeedbackTexture) {
-				this.textureFeedback = new Texture(this.canvas, 1, this.pixelate);
+				this.textureFeedback = new Texture(this.gl, this.canvas, 1, this.pixelate);
 			}
 			// create shader
 			this.setShader(this.vertex, this.fragment);
@@ -200,29 +240,32 @@ ${this.pixelate ? `
 		}
 		// bind the resize
 		// and trigger it immediately
-		window.onresize = this.onResize.bind(this);
-		window.onresize();
+		this.boundOnResize = this.onResize.bind(this);
+		window.addEventListener('resize', this.boundOnResize);
+		this.onResize();
 		// bind mouse events
 		if (!this.disableMouseEvents) {
-			this.canvas.onmousedown = this.onMouseEvent.bind(this);
-			this.canvas.onmouseup = this.onMouseEvent.bind(this);
-			this.canvas.onmousemove = this.onMouseEvent.bind(this);
-			this.canvas.onmouseenter = this.onMouseEvent.bind(this);
-			this.canvas.onmouseexit = this.onMouseEvent.bind(this);
-			this.canvas.onmouseover = this.onMouseEvent.bind(this);
-			this.canvas.onmouseout = this.onMouseEvent.bind(this);
-			this.canvas.onmouseleave = this.onMouseEvent.bind(this);
-			this.canvas.onclick = this.onMouseEvent.bind(this);
-			this.canvas.ondblclick = this.onMouseEvent.bind(this);
-			this.canvas.oncontextmenu = this.onMouseEvent.bind(this);
-			this.canvas.ontouchstart = this.onTouchEvent.bind(this);
-			this.canvas.ontouchend = this.onTouchEvent.bind(this);
-			this.canvas.ontouchmove = this.onTouchEvent.bind(this);
-			this.canvas.touchcancel = this.onTouchEvent.bind(this);
+			this.boundOnMouseEvent = this.onMouseEvent.bind(this);
+			this.boundOnTouchEvent = this.onTouchEvent.bind(this);
+			this.canvas.addEventListener('mousedown', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseup', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mousemove', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseenter', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseexit', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseover', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseout', this.boundOnMouseEvent);
+			this.canvas.addEventListener('mouseleave', this.boundOnMouseEvent);
+			this.canvas.addEventListener('click', this.boundOnMouseEvent);
+			this.canvas.addEventListener('dblclick', this.boundOnMouseEvent);
+			this.canvas.addEventListener('contextmenu', this.boundOnMouseEvent);
+			this.canvas.addEventListener('touchstart', this.boundOnTouchEvent);
+			this.canvas.addEventListener('touchend', this.boundOnTouchEvent);
+			this.canvas.addEventListener('touchmove', this.boundOnTouchEvent);
+			this.canvas.addEventListener('touchcancel', this.boundOnTouchEvent);
 		}
 		// main loop setup
 		this.accumulator = 0;
-		if ("performance" in window) {
+		if ('performance' in window) {
 			this.now = function () {
 				return window.performance.now();
 			};
@@ -231,36 +274,92 @@ ${this.pixelate ? `
 				return window.Date.now();
 			};
 		}
-		if ("requestPostAnimationFrame" in window) {
+		if ('requestPostAnimationFrame' in window) {
 			this.requestAnimationFrame = function (__cb) {
-				window.requestPostAnimationFrame(__cb);
+				return window.requestPostAnimationFrame(__cb);
 			};
-		} else if ("requestAnimationFrame" in window) {
+			this.cancelAnimationFrame = function (__handle) {
+				window.cancelPostAnimationFrame(__handle);
+			};
+		} else if ('requestAnimationFrame' in window) {
 			this.requestAnimationFrame = function (__cb) {
-				window.requestAnimationFrame(__cb);
+				return window.requestAnimationFrame(__cb);
+			};
+			this.cancelAnimationFrame = function (__handle) {
+				window.cancelAnimationFrame(__handle);
 			};
 		} else {
 			this.requestAnimationFrame = function (__cb) {
-				setTimeout(__cb, -1);
+				return setTimeout(__cb, 0);
+			};
+			this.cancelAnimationFrame = function (__handle) {
+				clearTimeout(__handle);
 			};
 		}
 		this.startTime = this.now();
 		this.curTime = this.lastTime = 0;
-		// convert the main to support `this` when used as a callback
-		// and start the main loop
-		this.main(this.curTime);
+		// start the main loop
+		this.start();
 	}
 	/**
-	 * 
+	 * Recomputes `this.size`/`this.ratio` from the current source
+	 */
+	updateSizeFromSource() {
+		var sourceSize = this.getSourceSize(this.source);
+		this.size = {
+			x: sourceSize.x,
+			y: sourceSize.y
+		};
+		this.size.x *= this.scaleMultiplier || 1;
+		this.size.y *= this.scaleMultiplier || 1;
+		this.ratio = this.size.x / this.size.y;
+	}
+	/**
+	 * Switches to a new source element without a page refresh.
+	 * Size, aspect ratio, the source texture, the output canvas backing store,
+	 * and mouse/touch coordinate mapping are all recomputed for the new source;
+	 * the old source is no longer sampled.
+	 * @param {HTMLElement} [source] New source element; default: first element found from `sources`
+	 */
+	setSource(source) {
+		if (!this.initialized) {
+			this.source = source || this.getSource();
+			return;
+		}
+		this.source = source || this.getSource();
+		this.updateSizeFromSource();
+		// resize the output backing store to match the new source
+		this.canvas.width = this.size.x;
+		this.canvas.height = this.size.y;
+		if (!this.allowDownscaling) {
+			this.canvasContainer.style.minWidth = this.size.x + 'px';
+			this.canvasContainer.style.minHeight = this.size.y + 'px';
+		}
+		if (this.gl) {
+			// replace the source texture so the old source is no longer sampled
+			if (this.textureSource) {
+				this.textureSource.destroy();
+			}
+			this.textureSource = new Texture(this.gl, this.source, 0, this.pixelate);
+			// update viewport + resolution uniform for the new size
+			this.gl.viewport(0, 0, this.size.x, this.size.y);
+			this.shader.useProgram();
+			this.gl.uniform2f(this.glLocations.resolution, this.size.x, this.size.y);
+		}
+		// re-fit the output to the window with the new ratio
+		this.onResize();
+	}
+	/**
+	 *
 	 * @param {string} [vertex] Vertex shader source; default: a functional pass-through
 	 * @param {string} [fragment] Fragment shader source; default: a functional pass-through
 	 */
 	setShader(vertex = defaultVertex, fragment = defaultFragment) {
 		// create shader
-		if (this.program) {
-			this.gl.deleteProgram(this.program);
+		if (this.shader) {
+			this.shader.destroy();
 		}
-		this.shader = new Shader(vertex, fragment);
+		this.shader = new Shader(this.gl, vertex, fragment);
 		this.shader.useProgram();
 		this.glLocations = {
 			position: this.gl.getAttribLocation(this.shader.program, 'position'),
@@ -276,14 +375,14 @@ ${this.pixelate ? `
 		this.gl.vertexAttribPointer(this.glLocations.position, 2, this.gl.FLOAT, false, 0, 0);
 	}
 	/**
-	 * Updated the source texture + shader uniforms, clears the output, and renders a frame
+	 * Updates the source texture + shader uniforms, clears the output, and renders a frame
 	 */
 	renderCanvas() {
 		this.canvas2d.clearRect(0, 0, this.size.x, this.size.y);
 		this.canvas2d.drawImage(this.source, 0, 0);
 	}
 	/**
-	 * Updated the source texture + shader uniforms, clears the output, and renders a frame
+	 * Updates the source texture + shader uniforms, clears the output, and renders a frame
 	 */
 	renderGL() {
 		// update
@@ -306,6 +405,9 @@ ${this.pixelate ? `
 	 * Resizes the output canvas based on the window size and scaleMode
 	 */
 	onResize() {
+		if (!this.canvasContainer) {
+			return;
+		}
 		var aw;
 		var ah;
 		var w = this.canvasContainer.offsetWidth;
@@ -363,21 +465,19 @@ ${this.pixelate ? `
 	/**
 	 * Dispatches a cloned MouseEvent to the source with
 	 * coordinates transformed from output-space to source-space
-	 * @param  {MouseEvent} __event The original event triggered on the output canvas
+	 * @param  {MouseEvent} event The original event triggered on the output canvas
 	 */
 	onMouseEvent(event) {
-		var elOutput = this.canvas;
 		var elSource = this.source;
-		var leftOutput = elOutput.offsetLeft + elOutput.scrollLeft;
-		var topOutput = elOutput.offsetTop + elOutput.scrollTop;
-		var leftSource = elSource.offsetLeft + elSource.scrollLeft;
-		var topSource = elSource.offsetTop + elSource.scrollTop;
-		var scaleMultiplier = 1 / this._scale;
+		var rectOutput = this.canvas.getBoundingClientRect();
+		var rectSource = elSource.getBoundingClientRect();
+		var scaleX = this.size.x / (rectOutput.width || 1);
+		var scaleY = this.size.y / (rectOutput.height || 1);
 		var clone = new MouseEvent(event.type, {
-			screenX: (event.screenX - leftOutput) * scaleMultiplier + leftSource,
-			screenY: (event.screenY - topOutput) * scaleMultiplier + topSource,
-			clientX: (event.clientX - leftOutput) * scaleMultiplier + leftSource,
-			clientY: (event.clientY - topOutput) * scaleMultiplier + topSource,
+			screenX: (event.clientX - rectOutput.left) * scaleX + rectSource.left + (event.screenX - event.clientX),
+			screenY: (event.clientY - rectOutput.top) * scaleY + rectSource.top + (event.screenY - event.clientY),
+			clientX: (event.clientX - rectOutput.left) * scaleX + rectSource.left,
+			clientY: (event.clientY - rectOutput.top) * scaleY + rectSource.top,
 			altKey: event.altKey,
 			shiftKey: event.shiftKey,
 			metaKey: event.metaKey,
@@ -394,13 +494,11 @@ ${this.pixelate ? `
 	 * @param  {TouchEvent} event The original event triggered on the output canvas
 	 */
 	onTouchEvent(event) {
-		var elOutput = this.canvas;
 		var elSource = this.source;
-		var leftOutput = elOutput.offsetLeft + elOutput.scrollLeft;
-		var topOutput = elOutput.offsetTop + elOutput.scrollTop;
-		var leftSource = elSource.offsetLeft + elSource.scrollLeft;
-		var topSource = elSource.offsetTop + elSource.scrollTop;
-		var scaleMultiplier = 1 / this._scale;
+		var rectOutput = this.canvas.getBoundingClientRect();
+		var rectSource = elSource.getBoundingClientRect();
+		var scaleX = this.size.x / (rectOutput.width || 1);
+		var scaleY = this.size.y / (rectOutput.height || 1);
 
 		var transformTouch = touch => new Touch({
 			identifier: touch.identifier,
@@ -409,12 +507,12 @@ ${this.pixelate ? `
 			target: touch.target,
 			radiusX: touch.radiusX,
 			radiusY: touch.radiusY,
-			pageX: ((touch.pageX - leftOutput) * scaleMultiplier) + leftSource,
-			pageY: ((touch.pageY - leftOutput) * scaleMultiplier) + leftSource,
-			screenX: ((touch.screenX - leftOutput) * scaleMultiplier) + leftSource,
-			screenY: ((touch.screenY - topOutput) * scaleMultiplier) + topSource,
-			clientX: ((touch.clientX - leftOutput) * scaleMultiplier) + leftSource,
-			clientY: ((touch.clientY - topOutput) * scaleMultiplier) + topSource,
+			pageX: ((touch.clientX - rectOutput.left) * scaleX) + rectSource.left + window.pageXOffset,
+			pageY: ((touch.clientY - rectOutput.top) * scaleY) + rectSource.top + window.pageYOffset,
+			screenX: ((touch.clientX - rectOutput.left) * scaleX) + rectSource.left + (touch.screenX - touch.clientX),
+			screenY: ((touch.clientY - rectOutput.top) * scaleY) + rectSource.top + (touch.screenY - touch.clientY),
+			clientX: ((touch.clientX - rectOutput.left) * scaleX) + rectSource.left,
+			clientY: ((touch.clientY - rectOutput.top) * scaleY) + rectSource.top,
 		});
 
 		var touches = Array.from(event.touches).map(transformTouch);
@@ -434,11 +532,97 @@ ${this.pixelate ? `
 	}
 
 	/**
+	 * Starts (or resumes) the main loop
+	 */
+	start() {
+		if (!this.initialized || this.running) {
+			return;
+		}
+		this.running = true;
+		this.frameRequest = this.requestAnimationFrame(this.main);
+	}
+
+	/**
+	 * Stops the main loop; no further frames are requested or drawn
+	 */
+	stop() {
+		this.running = false;
+		if (this.frameRequest !== undefined) {
+			this.cancelAnimationFrame(this.frameRequest);
+			this.frameRequest = undefined;
+		}
+	}
+
+	/**
+	 * Fully tears down the instance:
+	 * stops the main loop, removes event listeners, removes the output
+	 * canvas + stylesheet from the DOM, and releases all GL resources.
+	 * Safe to call multiple times.
+	 */
+	destroy() {
+		if (!this.initialized) {
+			return;
+		}
+		this.stop();
+		// unbind window + canvas listeners
+		if (this.boundOnResize) {
+			window.removeEventListener('resize', this.boundOnResize);
+			this.boundOnResize = undefined;
+		}
+		// release GL resources
+		if (this.gl) {
+			if (this.textureSource) {
+				this.textureSource.destroy();
+				this.textureSource = undefined;
+			}
+			if (this.textureFeedback) {
+				this.textureFeedback.destroy();
+				this.textureFeedback = undefined;
+			}
+			if (this.shader) {
+				this.shader.destroy();
+				this.shader = undefined;
+			}
+			if (this.vertexBuffer) {
+				this.gl.deleteBuffer(this.vertexBuffer);
+				this.vertexBuffer = undefined;
+			}
+			// aggressively release the GL context + its GPU memory
+			var loseContext = this.gl.getExtension('WEBGL_lose_context');
+			if (loseContext) {
+				loseContext.loseContext();
+			}
+			this.gl = undefined;
+		}
+		this.canvas2d = undefined;
+		// remove DOM
+		if (this.canvasContainer && this.canvasContainer.parentNode) {
+			this.canvasContainer.parentNode.removeChild(this.canvasContainer);
+		}
+		this.canvasContainer = undefined;
+		this.canvas = undefined;
+		if (this.style && this.style.parentNode) {
+			this.style.parentNode.removeChild(this.style);
+		}
+		this.style = undefined;
+		// remove from live instance registry
+		var instances = this.constructor.instances;
+		var index = instances.indexOf(this);
+		if (index !== -1) {
+			instances.splice(index, 1);
+		}
+		this.initialized = false;
+	}
+
+	/**
 	 * main loop; callback for requestAnimationFrame
 	 * Maintains time information, calls render as needed, and maintains the main loop
 	 * @param  {DOMHighResTimeStamp} timestamp the time in milliseconds; default: performance.now()
 	 */
 	main = timestamp => {
+		if (!this.running) {
+			return;
+		}
 		// update time
 		this.lastTime = this.curTime;
 		this.curTime = (timestamp || this.now()) - this.startTime;
@@ -452,7 +636,7 @@ ${this.pixelate ? `
 		}
 
 		// request another frame to maintain the loop
-		this.requestAnimationFrame(this.main);
+		this.frameRequest = this.requestAnimationFrame(this.main);
 	}
 
 }
@@ -463,3 +647,6 @@ WebGLazy.SCALE_MODES = Object.freeze({
 	'MULTIPLES': 'MULTIPLES', // scale up in multiples of original size
 	'NONE': 'NONE' // don't scale
 });
+
+// registry of live instances; `init` supersedes all others
+WebGLazy.instances = [];

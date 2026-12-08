@@ -1,19 +1,19 @@
-// returns the gl context
-// if one doesn't exist,
-// creates it then returns it
+// returns the webgl context for a given canvas
+// NOTE: the browser caches one context per canvas,
+// so each canvas gets its own distinct context;
+// contexts are intentionally NOT cached here so that
+// multiple instances never share rendering state
 export default function Gl(canvas) {
-	if (!Gl.context) {
-		Gl.context = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-		if (!Gl.context) {
-			throw 'No WebGL support';
-		}
+	var gl = canvas && (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+	if (!gl) {
+		throw 'No WebGL support';
 	}
-	return Gl.context;
+	return gl;
 }
 
 export class Shader {
-	constructor(vertSource, fragSource) {
-		this.gl = new Gl();
+	constructor(gl, vertSource, fragSource) {
+		this.gl = gl;
 		this.vertSource = vertSource;
 		this.fragSource = fragSource;
 		this.program = this.gl.createProgram();
@@ -67,11 +67,21 @@ export class Shader {
 	useProgram() {
 		this.gl.useProgram(this.program);
 	}
+
+	/**
+	 * Releases the GL program
+	 */
+	destroy() {
+		if (this.program) {
+			this.gl.deleteProgram(this.program);
+			delete this.program;
+		}
+	}
 }
 
 export class Texture {
-	constructor(source, id, pixelate) {
-		this.gl = new Gl();
+	constructor(gl, source, id, pixelate) {
+		this.gl = gl;
 		this.source = source;
 		this.texture = this.gl.createTexture();
 		this.bind(id);
@@ -107,5 +117,15 @@ export class Texture {
 		this.gl.activeTexture(this.gl.TEXTURE0 + _id);
 		this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
 		this.lastBoundId = _id;
+	}
+
+	/**
+	 * Releases the GL texture
+	 */
+	destroy() {
+		if (this.texture) {
+			this.gl.deleteTexture(this.texture);
+			delete this.texture;
+		}
 	}
 }

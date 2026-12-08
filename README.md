@@ -120,7 +120,23 @@ void main(){
 }
 ```
 
+### Lifecycle
+
+A running instance can be managed without refreshing the page:
+
+```js
+const lazy = new WebGLazy();
+lazy.stop();               // pause the main loop (no frames are drawn or requested)
+lazy.start();              // resume the main loop
+lazy.setSource(newCanvas); // switch to a new source element; size, aspect ratio,
+                           // texture, and mouse/touch mapping are recomputed
+lazy.destroy();            // full teardown: stops the loop, removes the output
+                           // canvas + stylesheet from the DOM, unbinds listeners,
+                           // and releases all GL resources
+```
+
+Only one instance draws at a time: calling `init()` (e.g. creating a new instance) destroys every other live instance, so the latest output is the only one visible and refreshing. `WebGLazy.instances` lists the live instances.
+
 ## Limitations
 
-* Behaviour with multiple instances of `WebGLazy` on a single page is undefined
 * If WebGL is not supported, `WebGLazy` will fallback to 2D canvas rendering, which does not support shaders
