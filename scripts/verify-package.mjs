@@ -1,0 +1,51 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {readFile,mkdtemp,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {createServer} from 'node:http';
+import {join,extname} from 'node:path';
+const metadata=JSON.parse(await readFile('package.json','utf8'));
+const archive=resolve(process.argv[2]??`artifacts/${metadata.name}-${metadata.version}.tgz`);
+const root=await mkdtemp(join(tmpdir(),'glassen-consumer-'));
+await writeFile(join(root,'package.json'),JSON.stringify({name:'glassen-consumer',private:true,type:'module'}));
+execFileSync('npm',['install','--ignore-scripts','--no-audit','--no-fund',archive],{cwd:root,stdio:'pipe'});
+await writeFile(join(root,'verify.mjs'),`import assert from 'node:assert/strict';
+import {createGlass} from 'glassen'; import {createNestedOrbScene} from 'glassen/nested';
+import {createAsciiSource} from 'glassen/ascii'; import shader from 'glassen/glsl';
+assert.equal(typeof createGlass,'function'); assert.equal(typeof createNestedOrbScene,'function');
+assert.equal(typeof createAsciiSource,'function'); assert(shader.length>100);
+for(const peer of ['react','crt-shader','three']) assert.throws(()=>import.meta.resolve(peer));`);
+execFileSync(process.execPath,['verify.mjs'],{cwd:root,stdio:'inherit'});
+const server=createServer(async(req,res)=>{try{const path=join(root,decodeURIComponent(req.url.split('?')[0]));res.setHeader('Content-Type',({'.js':'text/javascript','.wasm':'application/wasm','.css':'text/css'})[extname(path)]??'text/html');res.end(await readFile(path));}catch{res.statusCode=404;res.end();}});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const browser=await chromium.launch({channel:'chrome',headless:true});
+try{const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(`http://127.0.0.1:${server.address().port}/package.json`);
+const result=await page.evaluate(async()=>{
+ const {createGlassSurface,createPathShape}=await import('/node_modules/glassen/dist/index.js');
+ document.body.innerHTML='<div id="host" style="position:relative;width:400px;height:400px"><canvas style="width:400px;height:400px"></canvas><div id="lens" style="position:absolute;top:80px;left:80px;width:240px;height:240px"></div></div>';
+ const errors=[],canvas=document.querySelector('canvas'),slot=document.querySelector('#lens'),surface=await createGlassSurface(canvas,{onError:e=>errors.push(e.message)});
+ const next=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+ let uploads=0;const gl=canvas.getContext('webgl2'),upload=gl.texSubImage2D.bind(gl);gl.texSubImage2D=(...args)=>{uploads++;return upload(...args)};
+ const first=document.createElement('canvas');first.width=first.height=32;first.getContext('2d').fillRect(0,0,32,32);
+ let image=first;const source={sample:()=>({image,version:1})};
+ const ring=await createPathShape('M50 5 A45 45 0 1 1 49.99 5 Z M50 27 A23 23 0 1 0 50.01 27 Z',{fillRule:'evenodd',resolution:64});
+ let mount=surface.add(slot,{shape:ring,source});await next();
+ const before={...surface.stats};
+ image=document.createElement('canvas');image.width=image.height=32;image.getContext('2d').fillRect(0,0,32,32);
+ // Observe the next completed paint, before a subsequent frame clears its counters.
+ const uploaded=await new Promise(r=>requestAnimationFrame(()=>r(surface.stats.uploads)));
+ for(let i=0;i<8;i++){mount.destroy();mount=surface.add(slot,{shape:ring,source});await next();}
+ const after={...surface.stats};
+ image=new Image();image.width=32;image.height=32;await next();
+ image=null;await next();
+ image=document.createElement('canvas');image.width=image.height=1;await next();
+ const beforeRestore=uploads,extension=gl.getExtension('WEBGL_lose_context');
+ const lost=new Promise(resolve=>canvas.addEventListener('webglcontextlost',resolve,{once:true}));extension.loseContext();await lost;await next();
+ const restored=new Promise(resolve=>canvas.addEventListener('webglcontextrestored',resolve,{once:true}));extension.restoreContext();await Promise.race([restored,new Promise((_,reject)=>setTimeout(()=>reject(Error('Context restoration timed out')),5000))]);await next();
+ const restoredUploads=uploads-beforeRestore;
+ mount.destroy();await next();const empty={...surface.stats};surface.destroy();surface.destroy();ring.destroy();
+ const {createNestedOrbScene}=await import('/node_modules/glassen/dist/nested.js');const nestedCanvas=document.createElement('canvas');nestedCanvas.style.width='320px';document.body.append(nestedCanvas);const nested=await createNestedOrbScene(nestedCanvas,{playing:false,onError:e=>errors.push(e.message)});nested.draw(1/60);const nestedStats={...nested.stats};nested.destroy();
+ return {before,after,empty,uploaded,restoredUploads,nestedStats,errors};
+});assert.deepEqual(errors,[]);assert.deepEqual(result.errors,[]);assert(result.before.frames>0);assert(result.restoredUploads>0,'Context restoration uploads the source again');assert.equal(result.uploaded,1,'Replacing image with the same revision uploads it');assert.equal(result.after.textureBytes,result.before.textureBytes);assert.equal(result.empty.textureBytes,0);assert.equal(result.empty.instances,0);assert(result.nestedStats.frames>0);console.log(JSON.stringify(result,null,2));}finally{await browser.close();await new Promise(r=>server.close(r));}

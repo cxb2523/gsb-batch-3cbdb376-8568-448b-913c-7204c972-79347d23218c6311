@@ -1,0 +1,5 @@
+# Keep GitHub's language bar to the code written here.
+crates/glass-core/bindings/** linguist-generated
+*.glsl.js linguist-generated
+www/landing/public/** linguist-vendored
+crates/glass-core/shaders/*.h linguist-language=GLSL

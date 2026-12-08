@@ -1,0 +1,29 @@
+---
+title: "glassen"
+description: "Elastic glass for your content. Pull, stretch and reshape it."
+sidebarTitle: "Playground & quickstart"
+---
+
+import { GlassPreview } from "/snippets/GlassPreview.jsx";
+
+[JavaScript](/quickstart) · [React](/react) · [Shapes](/shapes) · [Shared surfaces](/surfaces) · [Agent instructions](/agents)
+
+<GlassPreview />
+
+## Use it
+
+```sh
+npm install glassen
+```
+
+Follow the [quickstart](/quickstart) to load WASM, mount a lens and supply pixels. In React, use [`Glass` with children](/react); for many lenses, use one [`GlassSurface`](/surfaces). Your host owns the content and placement.
+
+## Use it with an agent
+
+Give your agent the package’s `skills/glassen/SKILL.md`, or link the [agent guide](/agents). It covers source adapters, instancing, cleanup and which integrations are supported.
+
+## Compose it
+
+[SVG paths and masks](/shapes) · [Images, DOM and GPU textures](/sources) · [Nested scenes](/nested)
+
+Rust supplies geometry and spring motion; WebGL 2 renders the refraction. The nested scene adds rigid-body physics. See [performance](/performance) and [porting](/porting) for measured limits and native integration status.

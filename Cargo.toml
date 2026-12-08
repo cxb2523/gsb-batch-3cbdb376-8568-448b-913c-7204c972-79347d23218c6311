@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/glass-core"]
+resolver = "2"
+
+[profile.release-goo]
+inherits = "release"
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

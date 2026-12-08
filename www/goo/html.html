@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Glassen lenses over live HTML that the browser paints straight into the canvas (HTML-in-Canvas)."><title>Glass · live HTML</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="orb.css"><link rel="stylesheet" href="shapes.css"><link rel="stylesheet" href="html.css"></head>
+<body><header><a href="shapes.html">glass</a><span id="mode">live HTML, painted by the browser</span></header>
+<main id="stage" class="goop-orb-surface">
+  <canvas id="surface">
+    <div id="live" class="goop-orb-html">
+      <p class="row"><span>live</span> <i>/</i> <span>html</span></p>
+      <p class="row clock"><time id="clock">00:00:00</time></p>
+      <p class="row"><span>under</span> <i>/</i> <span>glass</span></p>
+      <label class="field">type here <input id="field" value="it refracts as you type" spellcheck="false"></label>
+      <div class="marquee" aria-hidden="true"><span>css animation · no snapshots · text stays selectable · </span><span>css animation · no snapshots · text stays selectable · </span></div>
+    </div>
+  </canvas>
+  <div id="art" class="goop-orb-scene-content"></div>
+  <div id="lenses"></div>
+</main>
+<footer><p>Pull to stretch · ⌘ drag to move · click the field through the glass</p><output id="stats">preparing…</output></footer>
+<script type="importmap">{"imports":{"modern-screenshot":"/node_modules/modern-screenshot/dist/index.mjs"}}</script>
+<script type="module" src="html.js"></script></body></html>

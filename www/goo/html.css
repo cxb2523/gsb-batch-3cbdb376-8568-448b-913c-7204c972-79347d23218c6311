@@ -1,0 +1,17 @@
+#stage{height:min(720px,calc(100svh - 150px));min-height:520px}
+#art{position:absolute;inset:0;aspect-ratio:auto}
+#live{font:650 clamp(56px,9vw,128px)/.92 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.06em;color:var(--ink);background:var(--paper);background-image:linear-gradient(color-mix(in srgb,var(--ink) 9%,transparent) .7px,transparent .7px),linear-gradient(90deg,color-mix(in srgb,var(--ink) 9%,transparent) .7px,transparent .7px);background-size:24px 24px;align-content:center;gap:.1em;overflow:hidden}
+#live p{margin:0}
+#live i{font-style:normal;color:#e95440}
+#live .row span{background:linear-gradient(90deg,#e95440,#f2b33d,#3dbd8a,#3d8bf2,#9b5cf2,#e95440) 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:hue 6s linear infinite}
+#live .row:nth-child(3) span{animation-direction:reverse}
+#live .clock{font-variant-numeric:tabular-nums;color:color-mix(in srgb,var(--ink) 80%,transparent)}
+#live .field{display:flex;gap:14px;align-items:center;justify-content:center;font:500 15px -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:0;color:var(--muted)}
+#live input{font:inherit;font-size:22px;padding:8px 14px;border:1px solid color-mix(in srgb,var(--ink) 20%,transparent);border-radius:999px;background:var(--paper);color:var(--ink);width:min(420px,60vw)}
+#live .marquee{display:flex;white-space:nowrap;font:500 13px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);overflow:hidden}
+#live .marquee span{animation:slide 14s linear infinite;padding-right:1ch}
+@keyframes hue{to{background-position:200% 0}}
+@keyframes slide{to{transform:translateX(-100%)}}
+#lenses .goop-orb{position:absolute;cursor:grab;touch-action:none}
+#lenses .goop-orb:focus-visible{outline:1px dashed var(--muted);outline-offset:4px}
+@media(prefers-reduced-motion:reduce){#live .row span,#live .marquee span{animation:none}}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Interactive Glassen playground</title>
+<style>__STYLE__</style>
+<div class="specimen">
+  <div id="scene" class="goop-orb-surface">
+    <canvas aria-hidden="true"></canvas>
+    <div id="content" class="goop-orb-scene-content"></div>
+  </div>
+  <form id="controls" class="gpc">
+    <fieldset><legend>Glass</legend>
+      <label for="appearance"><span class="gpc-key">Appearance</span><select id="appearance" name="appearance"><option value="auto">Follow site</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <div id="glass-ranges" class="ranges"></div>
+      <label class="check"><input type="checkbox" id="interactive" name="interactive" checked><span>Interactive</span></label>
+    </fieldset>
+    <fieldset><legend>Content</legend>
+      <div class="segmented" role="radiogroup" aria-label="Content"><label><input type="radio" name="content" value="type" checked><span>Type</span></label><label><input type="radio" name="content" value="image"><span>Image</span></label></div>
+      <div id="image-fields" hidden>
+        <p id="photo-credit" class="hint">Photograph by <a href="https://commons.wikimedia.org/wiki/File:Palm-fringed_beach_(Unsplash).jpg" target="_blank" rel="noreferrer">Lance Asper</a> · CC0</p>
+        <label for="upload" class="upload"><span class="gpc-key">Image</span><input type="file" id="upload" accept="image/*"></label>
+      </div>
+      <div id="type-fields">
+      <label class="text-control" for="text"><span class="gpc-key">Text</span><textarea id="text" name="text" rows="2" maxlength="240" spellcheck="false">glassen</textarea></label>
+      <label for="font"><span class="gpc-key">Font</span><select id="font" name="font"><option value="system-ui">Sans</option><option value="Georgia,serif">Serif</option><option value="ui-monospace,monospace">Mono</option></select></label>
+      <div id="type-ranges" class="ranges"></div>
+      </div>
+    </fieldset>
+    <div class="controls-footer"><span class="hint">Pull to stretch. Hold ⌘ to move. Arrow keys work too.</span><button type="reset" class="gpc-button">Reset</button></div>
+  </form>
+</div>
+<p id="error" role="status"></p>
+<script type="module">__SCRIPT__</script>
+</html>

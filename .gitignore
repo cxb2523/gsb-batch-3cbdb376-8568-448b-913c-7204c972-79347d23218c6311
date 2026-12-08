@@ -1,0 +1,17 @@
+node_modules
+target/
+build/
+www/goo/dist/
+recordings/**/scene.js
+recordings/**/replay.js
+recordings/**/*.wasm
+.DS_Store
+*.mp4
+dist/
+*.tgz
+artifacts/
+examples/dist/
+.playwright-cli/
+
+docs/.mintlify/
+.env*

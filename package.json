@@ -1,0 +1,136 @@
+{
+  "name": "glassen",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-web.mjs",
+    "dev": "npm run build && python3 -m http.server 8775 --bind 127.0.0.1",
+    "wasm": "sh scripts/slot.sh sh scripts/build-wasm.sh",
+    "check": "sh scripts/check.sh",
+    "build:package": "node scripts/build-package.mjs",
+    "prepack": "npm run build:package",
+    "build:example": "npm run build:package && node scripts/build-example.mjs",
+    "test:web": "node --test tests/web.test.mjs",
+    "verify:package": "mkdir -p artifacts && npm pack --pack-destination artifacts && node scripts/verify-package.mjs",
+    "build:docs": "npm run build:package && node scripts/build-docs.mjs",
+    "changeset": "changeset",
+    "release:version": "changeset version && npm install --package-lock-only --ignore-scripts"
+  },
+  "peerDependencies": {
+    "crt-shader": ">=1.1.0",
+    "react": ">=18",
+    "react-dom": ">=18"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.0.3",
+    "crt-shader": "1.1.0",
+    "esbuild": "0.27.0",
+    "leva": "0.10.1",
+    "playwright": "1.58.2",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "three": "^0.186.0"
+  },
+  "dependencies": {
+    "modern-screenshot": "4.7.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./src/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./crt": {
+      "types": "./src/crt.d.ts",
+      "import": "./dist/crt.js"
+    },
+    "./dom": {
+      "types": "./www/goo/orb-dom.d.ts",
+      "import": "./dist/dom.js"
+    },
+    "./html": {
+      "types": "./www/goo/orb-html.d.ts",
+      "import": "./dist/html.js"
+    },
+    "./nested": {
+      "types": "./www/goo/orb/nested.d.ts",
+      "import": "./dist/nested.js"
+    },
+    "./nested/react": {
+      "types": "./src/nested-react.d.ts",
+      "import": "./dist/nested-react.js"
+    },
+    "./ascii": {
+      "types": "./src/ascii.d.ts",
+      "import": "./dist/ascii.js"
+    },
+    "./glsl": {
+      "types": "./src/glsl.d.ts",
+      "import": "./dist/glsl.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./wasm/*.wasm": "./dist/*.wasm"
+  },
+  "version": "0.2.0",
+  "description": "Elastic glass lenses with Rust motion, WebGL 2 optics and optional React adapters.",
+  "license": "MIT",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "files": [
+    "dist/",
+    "src/*.d.ts",
+    "www/goo/*.d.ts",
+    "www/goo/orb/*.d.ts",
+    "www/goo/orb/ascii/LICENSE*",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md",
+    "PORTING.md",
+    "skills/",
+    "crates/glass-core/shaders/",
+    "crates/glass-core/src/",
+    "www/goo/orb/glass.js",
+    "www/goo/orb.glsl.js",
+    "www/goo/gl.js",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/glass-core/Cargo.toml"
+  ],
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "crt-shader": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
+  "author": "Brooklyn (OutThisLife)",
+  "homepage": "https://glassen.mintlify.site",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "glass",
+    "shader",
+    "webgl",
+    "webgl2",
+    "wasm",
+    "rust",
+    "react",
+    "refraction",
+    "liquid-glass"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OutThisLife/glassen.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OutThisLife/glassen/issues"
+  }
+}

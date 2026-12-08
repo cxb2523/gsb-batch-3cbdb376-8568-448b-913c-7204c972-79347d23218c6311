@@ -1,0 +1,24 @@
+[package]
+name = "glass-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+description = "Portable elastic glass geometry and nested bubble physics"
+
+[lib]
+name = "goo_core"
+crate-type = ["lib"]
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc"] }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+rapier2d = { version = "0.27", optional = true }
+fastnoise-lite = { version = "1.1.1", optional = true }
+sdf_glyph_renderer = { version = "1.1.0", default-features = false }
+
+[features]
+default = ["orb-scene"]
+orb-web = ["dep:wasm-bindgen"]
+orb-scene = ["dep:rapier2d", "dep:fastnoise-lite"]
+orb-scene-web = ["orb-web", "orb-scene"]

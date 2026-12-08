@@ -1,0 +1,8 @@
+# Resolve only crate versions out for two weeks, so a compromised release is usually
+# caught and yanked before `cargo update` can pull it in.
+[registry]
+global-min-publish-age = "14 days"
+
+[env]
+# Ordinary checks explore a bounded sample; the scheduled run expands the same properties.
+PROPTEST_CASES = { value = "500", force = false }

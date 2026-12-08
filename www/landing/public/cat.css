@@ -1,0 +1,38 @@
+/* Her, wherever a page mounts her (cat.js): the layers she's drawn in and her blush. Her size,
+   and the page she sits on, are each page's own. */
+/* Her blush: on the red goop a bright rose near white, strong enough to read on red; on the
+   white cat the soft pink it always was. */
+:root {
+    --blush: rgb(255 216 226);
+    --blush-a: 0.95;
+}
+:root[data-cat="white"] {
+    --goo: #fff;
+    --eye: #141416;
+    --blush: rgb(255 189 199);
+    --blush-a: 0.5;
+}
+.stage {
+    position: relative;
+    transform-origin: 50% 50%;
+    isolation: isolate;
+}
+/* The babies sit behind her: one drawn back in slips under her edge, into her, never over her. */
+.fx.behind {
+    z-index: -1;
+}
+.marks {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+.fx {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}

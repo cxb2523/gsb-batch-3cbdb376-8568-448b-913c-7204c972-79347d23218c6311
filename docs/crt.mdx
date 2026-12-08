@@ -1,0 +1,32 @@
+---
+title: "Render CRT beneath glass"
+description: "Compose crt-shader and Glassen in one WebGL context, preserve the glass rim and manage color, alpha and borrowed source resources correctly."
+sidebarTitle: "CRT composition"
+---
+
+`createCRTSource` runs CRT on your content before Glassen refracts it. The glass rim keeps its own shading, and GPU sources stay in the same WebGL context.
+
+```sh
+npm install crt-shader@^1.1.0
+```
+
+```js
+import { createGlass } from 'glassen'
+import { createCRTSource } from 'glassen/crt'
+
+const crt = createCRTSource(source, { preset: 'reference' })
+const lens = await createGlass(canvas, { source: crt, appearance: 'light' })
+crt.update({ settings: { exposure: 1.15 } })
+
+// Remove consumers first, then release the wrapper.
+// lens.destroy()
+// crt.destroy()
+```
+
+`source` is a [GlassSource](/sources), not an image URL. The wrapper accepts sampled images, a drawing callback or a GPU source. Image data uploads only when its image/version changes. CRT 1.1.0 reuses unchanged reconstruction stages; settings updates merge individual overrides, and setting an override to `undefined` restores its preset value.
+
+CRT composites on black and returns opaque, display-encoded RGB. Transparent artwork acquires a black matte inside its source rectangle. This is expected CRT behavior; it is not transparent glass tinting.
+
+The wrapper borrows the source, forwards activity and invalidation, and owns its context-local renderers and CRT pipelines. `crt.destroy()` does not call `source.destroy()`. A source you created still needs its own cleanup after all consumers stop.
+
+For custom chains, read the [CRT texture contract](https://crt-shader.mintlify.site/guides/webgl) and [Glassen porting contract](/porting).

@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="One glassen material in different outlines, including your own SVG path."><title>Glass · shapes</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="orb.css"><link rel="stylesheet" href="shapes.css"></head>
+<body><header><a href="lattice.html">glass</a><span>same material, different outlines</span><label>appearance <select id="appearance"><option value="light">light</option><option value="dark">ink black</option></select></label><label>backdrop <select id="backdrop"><option value="type">type + grid</option><option value="moire">moiré</option></select></label></header>
+<main id="stage" class="goop-orb-surface"><canvas id="surface" aria-hidden="true"></canvas><div id="art" aria-hidden="true"></div><div id="shapes"></div></main>
+<footer><p>Pull to stretch · ⌘ drag to move · arrows work too</p><output id="stats">preparing shapes…</output></footer>
+<details><summary>Try your own SVG path</summary><form id="custom"><label for="path">Path data, in a 0 0 100 100 viewBox</label><textarea id="path" rows="3" spellcheck="false">M50 88 C-8 49 5 3 35 16 Q50 24 50 32 Q50 24 65 16 C95 3 108 49 50 88 Z</textarea><button>Apply outline</button><output id="message" aria-live="polite"></output></form></details>
+<script type="module" src="shapes.js"></script></body></html>

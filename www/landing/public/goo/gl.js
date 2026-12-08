@@ -1,0 +1,2 @@
+const h=`#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`;function i(r,n,t){const a=(c,S)=>{const o=r.createShader(c);if(r.shaderSource(o,S),r.compileShader(o),!r.getShaderParameter(o,r.COMPILE_STATUS))throw new Error(`${t}: ${r.getShaderInfoLog(o)}`);return o},e=r.createProgram();if(r.attachShader(e,a(r.VERTEX_SHADER,h)),r.attachShader(e,a(r.FRAGMENT_SHADER,n)),r.linkProgram(e),!r.getProgramParameter(e,r.LINK_STATUS))throw new Error(`${t}: ${r.getProgramInfoLog(e)}`);return e}export{i as program};

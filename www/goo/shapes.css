@@ -1,0 +1,23 @@
+:root{color-scheme:light;--paper:#fff;--ink:#171717;--muted:#737373}
+:root[data-dark]{color-scheme:dark;--paper:#000;--ink:#eee;--muted:#999}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,sans-serif}
+header{display:flex;gap:24px;align-items:center;padding:22px 32px;flex-wrap:wrap}
+header a{color:inherit;text-decoration:none;font-size:21px;font-weight:650;letter-spacing:-.06em}
+header>span{flex:1;color:var(--muted)}
+label{display:flex;gap:10px;align-items:center;color:var(--muted)}
+select,button,textarea{font:inherit;color:var(--ink);background:var(--paper);border:1px solid color-mix(in srgb,var(--ink) 20%,transparent);border-radius:5px;padding:7px 10px}
+#stage{margin:0 20px;min-height:660px}
+#art{position:absolute;inset:0;pointer-events:none}
+#shapes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0 18px 36px;gap:22px}
+figure{margin:0;display:grid;place-items:center;min-width:0;position:relative}
+figure>.goop-orb{width:100%;max-width:320px;cursor:grab;touch-action:none}
+figure>.goop-orb:focus-visible{outline:1px dashed var(--muted);outline-offset:4px}
+figcaption{display:flex;justify-content:space-between;gap:12px;width:100%;padding:0 22px;color:var(--muted);font-size:12px}
+figcaption span:first-child{color:var(--ink)}
+footer{display:flex;align-items:center;justify-content:space-between;padding:12px 32px;gap:16px;color:var(--muted);font-size:12px}
+footer output{font:11px ui-monospace,monospace}
+details{margin:10px 32px 32px;max-width:760px;color:var(--muted)}
+summary{cursor:pointer}form{display:grid;gap:12px;margin-top:18px}textarea{width:100%;resize:vertical}form button{justify-self:start;cursor:pointer}
+@media(max-width:900px){#shapes{grid-template-columns:repeat(2,minmax(0,1fr))}header{gap:14px;padding:16px}footer{flex-wrap:wrap;padding:16px}#stage{margin:0 8px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}

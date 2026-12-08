@@ -1,0 +1,14 @@
+/* What every Goop page shares, on getgoop.com and in the docs: her red, text selected in it, and
+   thin scrollbars. getgoop.com links to this file (www/landing/public/site.css); the docs load
+   every stylesheet in their folder. Change it here. */
+:root {
+    --goo: color(display-p3 1 0.2 0.333);
+    --scrollbar-thumb: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.3));
+    --scrollbar-track: transparent;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+::selection {
+    background: var(--goo);
+    color: #fff;
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Nested glassen lenses refracting each other.">
+<title>Nested glass · Goop</title>
+<link rel="stylesheet" href="orb-playground.css">
+<style>
+:root { color-scheme:light; }
+body { background:#fff; }
+main { padding:0; min-height:calc(100svh - 56px); }
+canvas { display:block; width:min(100vw,calc((100svh - 56px)*var(--scene-aspect,1))); }
+footer { height:56px; padding:0 16px; gap:16px; flex-wrap:wrap; }
+footer label,footer button { font:12px ui-monospace,monospace; }
+footer label { display:flex; gap:8px; align-items:center; }
+</style>
+<main><canvas role="img" aria-label="Nested clear bubbles with floating ink cores"></canvas></main>
+<footer><button id="pause" type="button">Pause</button><label>Speed <input id="speed" type="range" min="0" max="1.2" step=".05" value=".6"></label><output id="stats" aria-live="off"></output></footer>
+<script type="module" src="dist/orb-nested.js"></script>
+</html>

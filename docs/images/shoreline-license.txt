@@ -1,0 +1,9 @@
+shoreline.jpg
+Photograph: Palm-fringed beach, Lance Asper (2016).
+Source: https://commons.wikimedia.org/wiki/File:Palm-fringed_beach_(Unsplash).jpg
+Original: https://unsplash.com/photos/FZTDjJsjG8s
+License: CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
+Published on Unsplash before its June 5, 2017 license change; the Wikimedia
+Commons file page records its original CC0 dedication.
+Adaptation: cropped to the shoreline (2120 × 1100, offset x=0 y=1950),
+resized to 1600 × 830, and JPEG-compressed. No generated image content.

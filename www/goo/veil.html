@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Nested glass orbs drifting through luminous veils, rendered with glassen."><meta name="color-scheme" content="dark"><title>Glass · veil</title><link rel="icon" href="data:,"><style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{width:100%;height:100%;display:block;touch-action:none}canvas.dragging{cursor:grabbing}#error{position:absolute;left:24px;bottom:24px;color:#fff;font:14px system-ui}
+</style><script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script></head><body>
+<canvas tabindex="0" role="img" aria-label="Nested glass orbs drifting through luminous white veils with spectral edges against black. Drag the glass to stretch, Command-drag to move, or drag outside to orbit."></canvas><output id="error" aria-live="polite"></output>
+<script type="module">
+import {createVeilScene} from './orb/veil-scene.js';
+const fail=error=>{document.querySelector('#error').textContent=error.message;console.error(error)};
+try{const scene=await createVeilScene(document.querySelector('canvas'),{onError:fail,organic:new URLSearchParams(location.search).has('organic')});window.veilStudy=scene;window.addEventListener('pagehide',()=>scene.destroy(),{once:true});}catch(error){fail(error)}
+</script></body></html>

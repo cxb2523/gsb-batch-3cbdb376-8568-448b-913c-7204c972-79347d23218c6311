@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A CRT picture beneath elastic glassen lenses: drag to stretch, Command-drag to move."><meta name="color-scheme" content="light">
+<link rel="icon" href="data:,"><title>Glass Shader · CRT composition</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fafafa;color:#222;font:14px system-ui}main{max-width:1000px;margin:40px auto;padding:20px}h1{font-size:20px;font-weight:500}p{color:#666}#surface{position:relative;height:600px;isolation:isolate}#surface>canvas{position:absolute;inset:0;width:100%;height:100%;z-index:-1}#content{position:absolute;inset:0;pointer-events:none}.lens{position:absolute;width:280px;aspect-ratio:1;touch-action:none;outline:none}label{display:inline-flex;gap:12px;align-items:center}output{display:block;margin-top:12px;font:12px monospace}a{color:inherit}
+</style>
+<main><h1>CRT beneath elastic glass</h1><p>Drag to stretch. Command-drag to move the glass over the stationary picture.</p>
+<div id="surface"><canvas aria-hidden="true"></canvas><div id="content"></div><div class="lens" style="left:16%;top:22%" tabindex="0" aria-label="Elastic glass lens"></div><div class="lens" style="left:53%;top:38%;width:200px" tabindex="0" aria-label="Smaller glass lens"></div></div>
+<label>Exposure <input id="exposure" type="range" min="0.6" max="1.8" step="0.01" value="1"></label>
+<output id="stats">Loading…</output></main><script type="module" src="./dist/crt.js"></script></html>
