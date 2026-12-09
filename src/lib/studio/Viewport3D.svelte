@@ -1,28 +1,37 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import * as THREE from 'three';
-		import type {
-			ComputedPlan,
-			FloorMaterial,
-			FloorPlan,
-			Fixture,
-			Opening,
-			Wall
-		} from '#lib/cad/types.js';
-		import { computeAllLevels, DEFAULT_SLAB_THICKNESS_M } from '#lib/cad/levels.js';
-		import { getSymbolById } from '#lib/cad/symbols.js';
-		import { isDoorKind, wallAngle, wallLength } from '#lib/cad/geometry.js';
-		import type { StudioStore } from './store.svelte.js';
+	import type {
+		ComputedPlan,
+		FloorLevel,
+		FloorMaterial,
+		FloorPlan,
+		Fixture,
+		Opening,
+		Wall
+	} from '#lib/cad/types.js';
+	import { computeAllLevels, DEFAULT_SLAB_THICKNESS_M } from '#lib/cad/levels.js';
+	import {
+		type LevelRenderSpec,
+		type StoryScope,
+		CUTAWAY_FRACTION,
+		computeViewBounds,
+		levelRenderSpecs,
+		orbitRadiusForBounds,
+		walkthroughEyeY
+	} from './viewport.js';
+	import { getSymbolById } from '#lib/cad/symbols.js';
+	import { isDoorKind, wallAngle, wallLength } from '#lib/cad/geometry.js';
+	import type { StudioStore } from './store.svelte.js';
 
-		interface Props {
-			store: StudioStore;
-			onOpenExportModal?: () => void;
-		}
+	interface Props {
+		store: StudioStore;
+		onOpenExportModal?: () => void;
+	}
 
-		let { store, onOpenExportModal }: Props = $props();
+	let { store, onOpenExportModal }: Props = $props();
 
 		type CameraMode = 'cutaway' | 'full' | 'walkthrough';
-		type StoryScope = 'all' | 'current';
 
 		let containerEl = $state<HTMLDivElement | null>(null);
 		let mode = $state<CameraMode>('cutaway');
@@ -34,8 +43,34 @@
 	let planGroup: THREE.Group | null = null;
 	let rafId = 0;
 
-	// Cached procedural floor textures
+	// Cached procedural floor textures — created lazily and released on unmount
 	const floorTextures = new Map<FloorMaterial, THREE.CanvasTexture>();
+
+	// Materials shared across one level's rebuild. Reusing one material instance for
+	// every wall/fixture of the same appearance keeps GPU program/state churn low
+	// while a plan is edited continuously, and disposal is scoped per level.
+	interface RenderAssets {
+		materials: Set<THREE.Material>;
+		cache: Map<string, THREE.Material>;
+	}
+
+	function createRenderAssets(): RenderAssets {
+		return { materials: new Set(), cache: new Map() };
+	}
+
+	function assetMaterial(
+		assets: RenderAssets,
+		key: string,
+		create: () => THREE.Material
+	): THREE.Material {
+		let mat = assets.cache.get(key);
+		if (!mat) {
+			mat = create();
+			assets.cache.set(key, mat);
+			assets.materials.add(mat);
+		}
+		return mat;
+	}
 
 	// Orbit controller state
 	let orbitTarget = new THREE.Vector3(0, 0.5, 0);
@@ -146,30 +181,39 @@
 
 	// ==================== SCENE DISPOSAL & REBUILD ====================
 
-	function disposeGroup(group: THREE.Group): void {
+	function disposeGroup(group: THREE.Group, assets: RenderAssets | null): void {
 		while (group.children.length > 0) {
 			const child = group.children[0];
 			group.remove(child);
 			child.traverse((obj) => {
 				if (obj instanceof THREE.Mesh) {
 					obj.geometry.dispose();
+					// Shared materials are owned by `assets` and disposed once below.
 					if (Array.isArray(obj.material)) {
-						for (const m of obj.material) m.dispose();
-					} else if (obj.material) {
+						for (const m of obj.material) {
+							if (!assets?.materials.has(m)) m.dispose();
+						}
+					} else if (obj.material && !assets?.materials.has(obj.material)) {
 						obj.material.dispose();
 					}
 				}
 			});
 		}
+		if (assets) {
+			for (const mat of assets.materials) mat.dispose();
+			assets.materials.clear();
+			assets.cache.clear();
+		}
 	}
-
 		function buildLevelMeshes(
 			targetGroup: THREE.Group,
 			floorPlan: FloorPlan,
 			floorComputed: ComputedPlan,
+			assets: RenderAssets,
 			opts: {
 				yOffset: number;
 				cutaway: boolean;
+				cutawayHeightM: number;
 				addUnderSlab: boolean;
 				slabThicknessM: number;
 			}
@@ -180,16 +224,20 @@
 			// 0. Inter-story structural deck slab beneath upper floors
 			if (opts.addUnderSlab && opts.slabThicknessM > 0.01) {
 				const slabH = opts.slabThicknessM;
-				const slabTopMat = new THREE.MeshStandardMaterial({
-					color: 0xcbd5e1,
-					roughness: 0.85,
-					metalness: 0.04
-				});
-				const slabEdgeMat = new THREE.MeshStandardMaterial({
-					color: 0x94a3b8,
-					roughness: 0.72,
-					metalness: 0.08
-				});
+				const slabTopMat = assetMaterial(assets, 'slabTop', () =>
+					new THREE.MeshStandardMaterial({
+						color: 0xcbd5e1,
+						roughness: 0.85,
+						metalness: 0.04
+					})
+				);
+				const slabEdgeMat = assetMaterial(assets, 'slabEdge', () =>
+					new THREE.MeshStandardMaterial({
+						color: 0x94a3b8,
+						roughness: 0.72,
+						metalness: 0.08
+					})
+				);
 
 				if (floorComputed.rooms.length > 0) {
 					for (const room of floorComputed.rooms) {
@@ -206,7 +254,7 @@
 							bevelEnabled: false
 						});
 						geom.rotateX(-Math.PI / 2);
-						const mesh = new THREE.Mesh(geom, [slabTopMat.clone(), slabEdgeMat.clone()]);
+						const mesh = new THREE.Mesh(geom, [slabTopMat, slabEdgeMat]);
 						mesh.position.y = -slabH;
 						mesh.castShadow = true;
 						mesh.receiveShadow = true;
@@ -228,12 +276,12 @@
 					if (bw > 0.1 && bd > 0.1) {
 						const geom = new THREE.BoxGeometry(bw, slabH, bd);
 						const mesh = new THREE.Mesh(geom, [
-							slabEdgeMat.clone(),
-							slabEdgeMat.clone(),
-							slabTopMat.clone(),
-							slabTopMat.clone(),
-							slabEdgeMat.clone(),
-							slabEdgeMat.clone()
+							slabEdgeMat,
+							slabEdgeMat,
+							slabTopMat,
+							slabTopMat,
+							slabEdgeMat,
+							slabEdgeMat
 						]);
 						mesh.position.set((minX + maxX) / 2, -slabH / 2, (minY + maxY) / 2);
 						mesh.castShadow = true;
@@ -241,9 +289,6 @@
 						levelGroup.add(mesh);
 					}
 				}
-
-				slabTopMat.dispose();
-				slabEdgeMat.dispose();
 			}
 
 			// 1. Floor finish surfaces for detected rooms
@@ -260,11 +305,16 @@
 
 					const geom = new THREE.ShapeGeometry(shape);
 					geom.rotateX(-Math.PI / 2);
-					const mat = new THREE.MeshStandardMaterial({
-						map: getFloorTexture(room.floorMaterial),
-						roughness: room.floorMaterial === 'tile' ? 0.42 : 0.78,
-						metalness: 0.04
-					});
+					const mat = assetMaterial(
+						assets,
+						`floor:${room.floorMaterial}`,
+						() =>
+							new THREE.MeshStandardMaterial({
+								map: getFloorTexture(room.floorMaterial),
+								roughness: room.floorMaterial === 'tile' ? 0.42 : 0.78,
+								metalness: 0.04
+							})
+					);
 					const mesh = new THREE.Mesh(geom, mat);
 					mesh.position.y = 0.01;
 					mesh.receiveShadow = true;
@@ -280,7 +330,9 @@
 						wall,
 						floorPlan.openings,
 						opts.cutaway,
-						floorPlan.layers.openings
+						floorPlan.layers.openings,
+						assets,
+						opts.cutawayHeightM
 					);
 				}
 			}
@@ -288,7 +340,7 @@
 				// 3. Procedural 3D fixtures
 				if (floorPlan.layers.fixtures) {
 					for (const fx of floorPlan.fixtures) {
-						const fxGroup = buildFixtureMesh(fx, opts.cutaway);
+						const fxGroup = buildFixtureMesh(fx, opts.cutaway, assets);
 						if (fxGroup) levelGroup.add(fxGroup);
 					}
 				}
@@ -296,80 +348,177 @@
 				targetGroup.add(levelGroup);
 			}
 
-			function rebuildScene(): void {
-				if (!planGroup) return;
-				disposeGroup(planGroup);
+			// Rebuild strategy:每个可见楼层各自构建到一个缓存 group 中。每次编辑时按楼层
+			// 比对其几何相关输入的签名,只重建真正发生变化的楼层,其余直接复用 —— 这样连续
+			// 拖拽/编辑时不会整场景拆装,同时任何旧几何/旧贴图都会被签名变化检测到并替换。
+			interface CachedLevel {
+				signature: string;
+				group: THREE.Group;
+				assets: RenderAssets;
+				levelId: string;
+				elevationM: number;
+				spec: LevelRenderSpec;
+			}
 
-				if (storyScope === 'all' && store.isMultiLevel) {
-					const entries = computeAllLevels(store.plan);
-					for (let i = 0; i < entries.length; i++) {
-						const entry = entries[i];
-						const isTopmost = i === entries.length - 1;
-						buildLevelMeshes(planGroup, entry.floorPlan, entry.computed, {
-							yOffset: entry.level.elevationM,
-							cutaway: mode === 'cutaway' && isTopmost,
-							addUnderSlab: i > 0,
-							slabThicknessM: entry.level.slabThicknessM || DEFAULT_SLAB_THICKNESS_M
-						});
-					}
-				} else {
-				buildLevelMeshes(planGroup, store.plan, store.computed, {
-					yOffset: 0,
-					cutaway: mode === 'cutaway',
-					addUnderSlab: false,
-					slabThicknessM: store.activeLevel.slabThicknessM || DEFAULT_SLAB_THICKNESS_M
+			const levelSceneCache = new Map<string, CachedLevel>();
+
+			function levelSignature(
+				entry: { level: FloorLevel; floorPlan: FloorPlan; computed: ComputedPlan },
+				isFirst: boolean,
+				cutaway: boolean
+			): string {
+				return JSON.stringify({
+					e: entry.level.elevationM,
+					c: entry.level.ceilingHeightM,
+					s: entry.level.slabThicknessM,
+					w: entry.floorPlan.walls,
+					o: entry.floorPlan.openings,
+					f: entry.floorPlan.fixtures,
+					l: entry.floorPlan.layers,
+					r: entry.computed.rooms.map((room) => [room.id, room.floorMaterial]),
+					cut: cutaway,
+					first: isFirst
 				});
 			}
-		}
+
+			function rebuildScene(): void {
+				if (!planGroup) return;
+
+				const cutaway = mode === 'cutaway';
+				const stacked = storyScope === 'all' && store.isMultiLevel;
+				const visible = stacked
+					? computeAllLevels(store.plan)
+					: [{ level: store.activeLevel, floorPlan: store.plan, computed: store.computed }];
+				// Pure helper guarantees every floor is cut at its own level-relative height
+				// and each upper floor's slab is anchored to that floor's elevation.
+				const specs = levelRenderSpecs(store.levels, store.activeLevel.id, stacked);
+				const specByLevel = new Map(specs.map((spec) => [spec.levelId, spec]));
+
+				const wanted = new Set<string>();
+				for (let i = 0; i < visible.length; i++) {
+					const entry = visible[i];
+					const spec = specByLevel.get(entry.level.id);
+					if (!spec) continue;
+					const key = `${storyScope}:${entry.level.id}`;
+					wanted.add(key);
+
+					const signature = levelSignature(entry, i === 0, cutaway);
+					const cached = levelSceneCache.get(key);
+
+					if (cached && cached.signature === signature) {
+						planGroup.add(cached.group);
+						continue;
+					}
+
+					const assets = createRenderAssets();
+					const group = new THREE.Group();
+
+					buildLevelMeshes(group, entry.floorPlan, entry.computed, assets, {
+						yOffset: spec.elevationM,
+						cutaway,
+						cutawayHeightM: spec.cutHeightM,
+						addUnderSlab: Boolean(spec.slab),
+						slabThicknessM: spec.slab?.thicknessM ?? DEFAULT_SLAB_THICKNESS_M
+					});
+
+					if (cached) {
+						planGroup.remove(cached.group);
+						disposeGroup(cached.group, cached.assets);
+					}
+					levelSceneCache.set(key, {
+						signature,
+						group,
+						assets,
+						levelId: entry.level.id,
+						elevationM: spec.elevationM,
+						spec
+					});
+					planGroup.add(group);
+				}
+
+				// 丢弃不再可见的楼层(切换显示范围或删除楼层)。
+				for (const [key, item] of levelSceneCache) {
+					if (wanted.has(key)) continue;
+					planGroup.remove(item.group);
+					disposeGroup(item.group, item.assets);
+					levelSceneCache.delete(key);
+				}
+			}
+
+			function releaseLevelCache(): void {
+				for (const item of levelSceneCache.values()) {
+					planGroup?.remove(item.group);
+					disposeGroup(item.group, item.assets);
+				}
+				levelSceneCache.clear();
+			}
 
 		function buildWallWithOpenings(
 			parent: THREE.Group,
 			wall: Wall,
 			allOpenings: Opening[],
 			isCutaway: boolean,
-			showOpenings = true
+			showOpenings: boolean,
+			assets: RenderAssets,
+			capturedCutHeightM: number
 		): void {
 		const len = wallLength(wall);
 		if (len < 0.02) return;
 		const ang = wallAngle(wall);
-		const wallH = isCutaway ? wall.height * 0.52 : wall.height;
+		// Cut height is derived from the level's ceiling height (not the wall's own
+		// height) so every wall on the same floor shares one cut plane, and each
+		// stacked floor is cut at its own elevation-relative height.
+		const levelCutH = isCutaway
+			? Math.min(wall.height, Math.max(0.1, capturedCutHeightM))
+			: wall.height;
+		const wallH = levelCutH;
 
 		const wallGroup = new THREE.Group();
 		wallGroup.position.set(wall.x1, 0, wall.y1);
 		wallGroup.rotation.y = -ang;
 
 		const wallColor = wall.exterior ? 0xe9ecef : 0xf4f5f7;
-		const wallMat = new THREE.MeshStandardMaterial({
-			color: wallColor,
-			roughness: 0.88,
-			metalness: 0.02
-		});
-		const capMat = new THREE.MeshStandardMaterial({
-			color: wall.exterior ? 0x1c222b : 0x525b66,
-			roughness: 0.7
-		});
-		const glassMat = new THREE.MeshStandardMaterial({
-			color: 0x93c5fd,
-			transparent: true,
-			opacity: 0.36,
-			roughness: 0.12,
-			metalness: 0.15
-		});
-		const frameMat = new THREE.MeshStandardMaterial({
-			color: 0x2b333d,
-			roughness: 0.55
-		});
-		const doorMat = new THREE.MeshStandardMaterial({
-			color: 0xb08968,
-			roughness: 0.65
-		});
+		const wallMat = assetMaterial(assets, `wall:${wallColor}`, () =>
+			new THREE.MeshStandardMaterial({
+				color: wallColor,
+				roughness: 0.88,
+				metalness: 0.02
+			})
+		);
+		const capMat = assetMaterial(assets, `cap:${wall.exterior}`, () =>
+			new THREE.MeshStandardMaterial({
+				color: wall.exterior ? 0x1c222b : 0x525b66,
+				roughness: 0.7
+			})
+		);
+		const glassMat = assetMaterial(assets, 'glass', () =>
+			new THREE.MeshStandardMaterial({
+				color: 0x93c5fd,
+				transparent: true,
+				opacity: 0.36,
+				roughness: 0.12,
+				metalness: 0.15
+			})
+		);
+		const frameMat = assetMaterial(assets, 'frame', () =>
+			new THREE.MeshStandardMaterial({
+				color: 0x2b333d,
+				roughness: 0.55
+			})
+		);
+		const doorMat = assetMaterial(assets, 'door', () =>
+			new THREE.MeshStandardMaterial({
+				color: 0xb08968,
+				roughness: 0.65
+			})
+		);
 
 		const addWallBox = (startX: number, endX: number, bottomY: number, topY: number) => {
 			const w = endX - startX;
 			const h = topY - bottomY;
 			if (w <= 0.01 || h <= 0.01) return;
 			const geom = new THREE.BoxGeometry(w, h, wall.thickness);
-			const mesh = new THREE.Mesh(geom, wallMat.clone());
+			const mesh = new THREE.Mesh(geom, wallMat);
 			mesh.position.set(startX + w / 2, bottomY + h / 2, 0);
 			mesh.castShadow = true;
 			mesh.receiveShadow = true;
@@ -378,7 +527,7 @@
 			// Clean dark architectural top cap when in cutaway mode
 			if (isCutaway && Math.abs(topY - wallH) < 0.02) {
 				const capGeom = new THREE.BoxGeometry(w, 0.025, wall.thickness + 0.004);
-				const cap = new THREE.Mesh(capGeom, capMat.clone());
+				const cap = new THREE.Mesh(capGeom, capMat);
 				cap.position.set(startX + w / 2, topY + 0.012, 0);
 				wallGroup.add(cap);
 			}
@@ -426,7 +575,7 @@
 					// Swing ajar 32 degrees
 					pivot.rotation.y = op.swingDir * op.swingSide * (-0.56);
 					const leafGeom = new THREE.BoxGeometry(opW, doorH, 0.042);
-					const leaf = new THREE.Mesh(leafGeom, doorMat.clone());
+					const leaf = new THREE.Mesh(leafGeom, doorMat);
 					leaf.position.set(op.swingDir === 1 ? opW / 2 : -opW / 2, doorH / 2, 0);
 					leaf.castShadow = true;
 					pivot.add(leaf);
@@ -439,7 +588,7 @@
 						pivot.rotation.y = -side * op.swingSide * (-0.52);
 						const leaf = new THREE.Mesh(
 							new THREE.BoxGeometry(halfW, doorH, 0.04),
-							doorMat.clone()
+							doorMat
 						);
 						leaf.position.set(side === -1 ? halfW / 2 : -halfW / 2, doorH / 2, 0);
 						leaf.castShadow = true;
@@ -449,12 +598,12 @@
 				} else if (op.kind === 'door_sliding') {
 					const p1 = new THREE.Mesh(
 						new THREE.BoxGeometry(opW * 0.54, doorH, 0.03),
-						glassMat.clone()
+						glassMat
 					);
 					p1.position.set(s + opW * 0.27, doorH / 2, -0.02);
 					const p2 = new THREE.Mesh(
 						new THREE.BoxGeometry(opW * 0.54, doorH, 0.03),
-						glassMat.clone()
+						glassMat
 					);
 					p2.position.set(e - opW * 0.27, doorH / 2, 0.02);
 					wallGroup.add(p1, p2);
@@ -469,7 +618,7 @@
 					// Sill ledge
 					const sill = new THREE.Mesh(
 						new THREE.BoxGeometry(opW + 0.04, 0.04, wall.thickness + 0.05),
-						frameMat.clone()
+						frameMat
 					);
 					sill.position.set(midX, sillY + 0.02, 0);
 					wallGroup.add(sill);
@@ -477,7 +626,7 @@
 					// Top frame bar
 					const topBar = new THREE.Mesh(
 						new THREE.BoxGeometry(opW, 0.04, wall.thickness * 0.6),
-						frameMat.clone()
+						frameMat
 					);
 					topBar.position.set(midX, topY - 0.02, 0);
 					wallGroup.add(topBar);
@@ -485,7 +634,7 @@
 					// Glass pane
 					const glass = new THREE.Mesh(
 						new THREE.BoxGeometry(opW - 0.04, winH - 0.06, 0.02),
-						glassMat.clone()
+						glassMat
 					);
 					glass.position.set(midX, midY, 0);
 					wallGroup.add(glass);
@@ -494,7 +643,7 @@
 					if (op.kind === 'window_double' || op.kind === 'window_casement') {
 						const mullion = new THREE.Mesh(
 							new THREE.BoxGeometry(0.04, winH, 0.045),
-							frameMat.clone()
+							frameMat
 						);
 						mullion.position.set(midX, midY, 0);
 						wallGroup.add(mullion);
@@ -509,15 +658,10 @@
 			addWallBox(cursor, len, 0, wallH);
 		}
 
-		wallMat.dispose();
-		capMat.dispose();
-		glassMat.dispose();
-		frameMat.dispose();
-		doorMat.dispose();
 		parent.add(wallGroup);
 	}
 
-	function buildFixtureMesh(fx: Fixture, isCutaway = false): THREE.Group | null {
+	function buildFixtureMesh(fx: Fixture, isCutaway: boolean, assets: RenderAssets): THREE.Group | null {
 		const sym = getSymbolById(fx.symbolId);
 		// Skip 2D ceiling/electrical schematic markers in 3D cutaway so they do not float in mid-air
 		if (sym?.category === 'Electrical & MEP' && (isCutaway || fx.symbolId.startsWith('elec_'))) {
@@ -544,13 +688,16 @@
 			color: string | number,
 			opts?: { roughness?: number; metalness?: number; opacity?: number }
 		) => {
-			const mat = new THREE.MeshStandardMaterial({
-				color,
-				roughness: opts?.roughness ?? 0.72,
-				metalness: opts?.metalness ?? 0.05,
-				transparent: opts?.opacity !== undefined,
-				opacity: opts?.opacity ?? 1
-			});
+			const key = `fx:${color}:${opts?.roughness ?? 0.72}:${opts?.metalness ?? 0.05}:${opts?.opacity ?? 1}`;
+			const mat = assetMaterial(assets, key, () =>
+				new THREE.MeshStandardMaterial({
+					color,
+					roughness: opts?.roughness ?? 0.72,
+					metalness: opts?.metalness ?? 0.05,
+					transparent: opts?.opacity !== undefined,
+					opacity: opts?.opacity ?? 1
+				})
+			);
 			const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), mat);
 			m.position.set(x, y, z);
 			m.castShadow = true;
@@ -605,7 +752,9 @@
 				break;
 			}
 			case 'table_round': {
-				const topMat = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.6 });
+				const topMat = assetMaterial(assets, `fx-round-top:${baseColor}`, () =>
+					new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.6 })
+				);
 				const top = new THREE.Mesh(
 					new THREE.CylinderGeometry(w / 2, w / 2, 0.06, 24),
 					topMat
@@ -615,7 +764,9 @@
 				top.receiveShadow = true;
 				group.add(top);
 
-				const pedMat = new THREE.MeshStandardMaterial({ color: '#4B5563', roughness: 0.5 });
+				const pedMat = assetMaterial(assets, 'fx-round-ped', () =>
+					new THREE.MeshStandardMaterial({ color: '#4B5563', roughness: 0.5 })
+				);
 				const ped = new THREE.Mesh(
 					new THREE.CylinderGeometry(0.07, 0.22, h - 0.06, 16),
 					pedMat
@@ -641,18 +792,19 @@
 			case 'stove': {
 				box(w, h, d, 0, h / 2, 0, '#94A3B8', { metalness: 0.55, roughness: 0.35 });
 				box(w, 0.14, 0.06, 0, h + 0.07, -d / 2 + 0.03, '#64748B', { metalness: 0.5 });
-				const burnerMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.4 });
+				const burnerMat = assetMaterial(assets, 'fx-burner', () =>
+					new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.4 })
+				);
 				for (const bx of [-w * 0.24, w * 0.24]) {
 					for (const bz of [-d * 0.2, d * 0.2]) {
 						const b = new THREE.Mesh(
 							new THREE.CylinderGeometry(0.09, 0.09, 0.02, 16),
-							burnerMat.clone()
+							burnerMat
 						);
 						b.position.set(bx, h + 0.01, bz);
 						group.add(b);
 					}
 				}
-				burnerMat.dispose();
 				break;
 			}
 			case 'fridge': {
@@ -671,7 +823,9 @@
 				box(w * 0.85, 0.42, d * 0.3, 0, 0.56, -d / 2 + d * 0.16, '#FFFFFF', {
 					roughness: 0.25
 				});
-				const bowlMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.25 });
+				const bowlMat = assetMaterial(assets, 'fx-bowl', () =>
+					new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.25 })
+				);
 				const bowl = new THREE.Mesh(
 					new THREE.CylinderGeometry(w * 0.42, w * 0.3, 0.4, 18),
 					bowlMat
@@ -718,45 +872,51 @@
 					metalness: 0.3,
 					roughness: 0.3
 				});
-				const wheelMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.8 });
+				const wheelMat = assetMaterial(assets, 'fx-wheel', () =>
+					new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.8 })
+				);
 				for (const wx of [-w * 0.45, w * 0.45]) {
 					for (const wz of [-d * 0.3, d * 0.3]) {
 						const wh = new THREE.Mesh(
 							new THREE.CylinderGeometry(0.32, 0.32, 0.2, 16),
-							wheelMat.clone()
+							wheelMat
 						);
 						wh.rotation.z = Math.PI / 2;
 						wh.position.set(wx, 0.32, wz);
 						group.add(wh);
 					}
 				}
-				wheelMat.dispose();
 				break;
 			}
 			case 'plant': {
+				const potMat = assetMaterial(assets, 'fx-pot', () =>
+					new THREE.MeshStandardMaterial({ color: '#B45309', roughness: 0.8 })
+				);
 				const pot = new THREE.Mesh(
 					new THREE.CylinderGeometry(w * 0.36, w * 0.25, 0.38, 14),
-					new THREE.MeshStandardMaterial({ color: '#B45309', roughness: 0.8 })
+					potMat
 				);
 				pot.position.set(0, 0.19, 0);
 				pot.castShadow = true;
 				group.add(pot);
 
-				const leafMat = new THREE.MeshStandardMaterial({ color: '#4D7C0F', roughness: 0.75 });
+				const leafMat = assetMaterial(assets, 'fx-leaf', () =>
+					new THREE.MeshStandardMaterial({ color: '#4D7C0F', roughness: 0.75 })
+				);
 				const r = Math.min(w, d) * 0.42;
 				const f1 = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), leafMat);
 				f1.position.set(0, 0.58, 0);
 				f1.castShadow = true;
-				const f2 = new THREE.Mesh(new THREE.SphereGeometry(r * 0.72, 12, 10), leafMat.clone());
+				const f2 = new THREE.Mesh(new THREE.SphereGeometry(r * 0.72, 12, 10), leafMat);
 				f2.position.set(r * 0.3, 0.78, -r * 0.2);
 				group.add(f1, f2);
 				break;
 			}
 			case 'column': {
-				const col = new THREE.Mesh(
-					new THREE.CylinderGeometry(w / 2, w / 2, h, 20),
+				const colMat = assetMaterial(assets, 'fx-column', () =>
 					new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.65 })
 				);
+				const col = new THREE.Mesh(new THREE.CylinderGeometry(w / 2, w / 2, h, 20), colMat);
 				col.position.set(0, h / 2, 0);
 				col.castShadow = true;
 				group.add(col);
@@ -771,52 +931,38 @@
 		return group;
 	}
 
-	// ==================== CAMERA HELPERS ====================
+		// ==================== CAMERA HELPERS ====================
 
+		// Fit the orbit camera to the *currently visible* geometry. In stacked mode the
+		// frame covers every floor; in Current Floor mode it covers only that floor's
+		// footprint and vertical extent so the active storey fills the viewport.
 		function fitCameraToPlan(): void {
-			let minX = store.computed.bounds.minX;
-			let maxX = store.computed.bounds.maxX;
-			let minZ = store.computed.bounds.minY;
-			let maxZ = store.computed.bounds.maxY;
-			let centerY = 0.5;
-			let stackedHeight = 0;
-			if (storyScope === 'all' && store.isMultiLevel) {
-				let minElev = Infinity;
-				let maxTop = -Infinity;
-				let uMinX = Infinity;
-				let uMaxX = -Infinity;
-				let uMinZ = Infinity;
-				let uMaxZ = -Infinity;
-				for (const lvl of store.levels) {
-					minElev = Math.min(minElev, lvl.elevationM);
-					maxTop = Math.max(maxTop, lvl.elevationM + lvl.ceilingHeightM);
-					for (const w of lvl.walls) {
-						uMinX = Math.min(uMinX, w.x1, w.x2);
-						uMaxX = Math.max(uMaxX, w.x1, w.x2);
-						uMinZ = Math.min(uMinZ, w.y1, w.y2);
-						uMaxZ = Math.max(uMaxZ, w.y1, w.y2);
-					}
-				}
-				if (Number.isFinite(uMinX) && Number.isFinite(uMaxX)) {
-					minX = uMinX;
-					maxX = uMaxX;
-					minZ = uMinZ;
-					maxZ = uMaxZ;
-				}
-				if (Number.isFinite(minElev) && Number.isFinite(maxTop)) {
-					stackedHeight = Math.max(0, maxTop - minElev);
-					centerY = minElev + stackedHeight * 0.45;
-				}
-			}
-			const bw = Math.max(1, maxX - minX);
-			const bd = Math.max(1, maxZ - minZ);
-			const cx = (minX + maxX) / 2;
-			const cz = (minZ + maxZ) / 2;
-			const span = Math.max(6, Math.hypot(bw, bd, stackedHeight * 1.2));
-			targetCenter.set(cx, centerY, cz);
+			const bounds = computeViewBounds({
+				levels: store.levels,
+				activeLevel: store.activeLevel,
+				activeComputed: store.computed,
+				scope: storyScope,
+				isMultiLevel: store.isMultiLevel
+			});
+			targetCenter.set(bounds.centerX, bounds.centerY, bounds.centerZ);
 			targetTheta = Math.PI * 0.25;
 			targetPhi = Math.PI * 0.3;
-			targetRadius = span * 1.15;
+			targetRadius = orbitRadiusForBounds(bounds);
+		}
+
+		/** Eye height for the walkthrough camera at the current scope/active floor. */
+		function walkthroughEyeHeight(): number {
+			return walkthroughEyeY(store.activeLevel.elevationM, storyScope, store.isMultiLevel);
+		}
+
+		function placeWalkPosAtActiveFloor(): void {
+			const firstRoom = store.computed.rooms[0];
+			const b = store.computed.bounds;
+			walkPos.set(
+				firstRoom ? firstRoom.centroid.x : b.centerX,
+				walkthroughEyeHeight(),
+				firstRoom ? firstRoom.centroid.y : b.centerY
+			);
 		}
 
 		function resetIsoView(): void {
@@ -830,85 +976,77 @@
 			if (storyScope === next) return;
 			storyScope = next;
 			if (mode === 'walkthrough') {
-				const baseElev = next === 'all' && store.isMultiLevel ? store.activeLevel.elevationM : 0;
-				walkPos.y = baseElev + 1.68;
-			} else {
-				fitCameraToPlan();
+				// Keep the camera inside the currently visible floor.
+				walkPos.y = walkthroughEyeHeight();
 			}
+			fitCameraToPlan();
 		}
 
 		function setCameraMode(next: CameraMode): void {
 			mode = next;
 			if (next === 'walkthrough') {
-				const firstRoom = store.computed.rooms[0];
-				const b = store.computed.bounds;
-				const baseElev = storyScope === 'all' && store.isMultiLevel ? store.activeLevel.elevationM : 0;
-				walkPos.set(
-					firstRoom ? firstRoom.centroid.x : b.centerX,
-					baseElev + 1.68,
-					firstRoom ? firstRoom.centroid.y : b.centerY
-				);
+				placeWalkPosAtActiveFloor();
 				walkYaw = 0;
 				walkPitch = -0.04;
 			}
 		}
 
-	export function captureSnapshot(
-		widthPx = 3840,
-		heightPx = 2160,
-		watermarked = false
-	): string {
-		if (!renderer || !scene || !camera) return '';
-		const prevSize = new THREE.Vector2();
-		renderer.getSize(prevSize);
-		const prevDpr = renderer.getPixelRatio();
-		const prevAspect = camera.aspect;
+		export function captureSnapshot(
+			widthPx = 3840,
+			heightPx = 2160,
+			watermarked = false
+		): string {
+			if (!renderer || !scene || !camera) return '';
+			const prevSize = new THREE.Vector2();
+			renderer.getSize(prevSize);
+			const prevDpr = renderer.getPixelRatio();
+			const prevAspect = camera.aspect;
 
-		// Clamp snapshot dimensions for WebGL max texture limits
-		const maxDim = Math.min(renderer.capabilities.maxTextureSize || 4096, 3840);
-		const scale = Math.min(1, maxDim / Math.max(widthPx, heightPx));
-		const rw = Math.round(widthPx * scale);
-		const rh = Math.round(heightPx * scale);
+			// Clamp snapshot dimensions for WebGL max texture limits
+			const maxDim = Math.min(renderer.capabilities.maxTextureSize || 4096, 3840);
+			const scale = Math.min(1, maxDim / Math.max(widthPx, heightPx));
+			const rw = Math.round(widthPx * scale);
+			const rh = Math.round(heightPx * scale);
 
-		renderer.setPixelRatio(1);
-		renderer.setSize(rw, rh, false);
-		camera.aspect = rw / rh;
-		camera.updateProjectionMatrix();
-		renderer.render(scene, camera);
+			renderer.setPixelRatio(1);
+			renderer.setSize(rw, rh, false);
+			camera.aspect = rw / rh;
+			camera.updateProjectionMatrix();
+			renderer.render(scene, camera);
 
-		const out = document.createElement('canvas');
-		out.width = rw;
-		out.height = rh;
-		const ctx = out.getContext('2d');
-		if (ctx) {
-			ctx.drawImage(renderer.domElement, 0, 0, rw, rh);
-			if (watermarked) {
-				ctx.save();
-				ctx.translate(rw / 2, rh / 2);
-				ctx.rotate(-Math.PI / 6);
-				const fs = Math.max(28, Math.round(Math.min(rw, rh) * 0.042));
-				ctx.font = `700 ${fs}px "Space Grotesk", "Inter", sans-serif`;
-				ctx.fillStyle = 'rgba(180, 83, 9, 0.16)';
-				ctx.textAlign = 'center';
-				ctx.textBaseline = 'middle';
-				for (let y = -rh; y <= rh; y += fs * 5) {
-					for (let x = -rw; x <= rw; x += fs * 14) {
-						ctx.fillText('TRUEDRAFT CAD · 3D PREVIEW', x, y);
+			const out = document.createElement('canvas');
+			out.width = rw;
+			out.height = rh;
+			const ctx = out.getContext('2d');
+			if (ctx) {
+				ctx.drawImage(renderer.domElement, 0, 0, rw, rh);
+				if (watermarked) {
+					ctx.save();
+					ctx.translate(rw / 2, rh / 2);
+					ctx.rotate(-Math.PI / 6);
+					const fs = Math.max(28, Math.round(Math.min(rw, rh) * 0.042));
+					ctx.font = `700 ${fs}px "Space Grotesk", "Inter", sans-serif`;
+					ctx.fillStyle = 'rgba(180, 83, 9, 0.16)';
+					ctx.textAlign = 'center';
+					ctx.textBaseline = 'middle';
+					for (let y = -rh; y <= rh; y += fs * 5) {
+						for (let x = -rw; x <= rw; x += fs * 14) {
+							ctx.fillText('TRUEDRAFT CAD · 3D PREVIEW', x, y);
+						}
 					}
+					ctx.restore();
 				}
-				ctx.restore();
 			}
+
+			// Restore live viewport
+			renderer.setPixelRatio(prevDpr);
+			renderer.setSize(prevSize.x, prevSize.y, false);
+			camera.aspect = prevAspect;
+			camera.updateProjectionMatrix();
+			renderer.render(scene, camera);
+
+			return out.toDataURL('image/png');
 		}
-
-		// Restore live viewport
-		renderer.setPixelRatio(prevDpr);
-		renderer.setSize(prevSize.x, prevSize.y, false);
-		camera.aspect = prevAspect;
-		camera.updateProjectionMatrix();
-		renderer.render(scene, camera);
-
-		return out.toDataURL('image/png');
-	}
 
 	// ==================== POINTER & KEYBOARD CONTROLS ====================
 
@@ -1039,11 +1177,51 @@
 		planGroup = new THREE.Group();
 		scene.add(planGroup);
 
+		// Dev-only read-only diagnostics used by the automated acceptance harness
+		// (frame timing + GPU resource counts) without touching production code paths.
+		if (import.meta.env.DEV) {
+			const diag = {
+				stats() {
+					const info = renderer?.info;
+					const memory = info?.memory ?? { geometries: 0, textures: 0 };
+					const levels = [...levelSceneCache.entries()].map(([key, item]) => {
+						// The raw world box already includes each level group's elevation.
+						const box = new THREE.Box3().setFromObject(item.group);
+						const spec = item.spec;
+						return {
+							key,
+							levelId: item.levelId,
+							elevationM: item.elevationM,
+							wallCutHeightM: spec?.cutHeightM ?? 0,
+							slabBottomY: spec?.slab?.bottomY ?? null,
+							slabTopY: spec?.slab?.topY ?? null,
+							boxMinY: box.min.y,
+							boxMaxY: box.max.y
+						};
+					});
+					return {
+						geometries: memory.geometries,
+						textures: memory.textures,
+						drawCalls: info?.render.calls ?? 0,
+						levels,
+						mode,
+						storyScope,
+						activeLevelId: store.activeLevel.id,
+						walkY: walkPos.y,
+						cameraY: camera?.position.y ?? 0,
+						orbitTargetY: orbitTarget.y
+					};
+				}
+			};
+			(window as unknown as { __tdViewport3D?: typeof diag }).__tdViewport3D = diag;
+		}
+
 		resetIsoView();
 		orbitTheta = targetTheta;
 		orbitPhi = targetPhi;
 		orbitRadius = targetRadius;
 		orbitTarget.copy(targetCenter);
+		needsRebuild = true;
 		rebuildScene();
 
 		const ro = new ResizeObserver((entries) => {
@@ -1068,6 +1246,13 @@
 			rafId = requestAnimationFrame(animate);
 			const dt = Math.min(0.05, (now - lastTime) / 1000);
 			lastTime = now;
+
+			// Coalesced, throttled scene rebuild.
+			if (needsRebuild && now - lastRebuildAt >= MIN_REBUILD_INTERVAL_MS) {
+				needsRebuild = false;
+				lastRebuildAt = now;
+				rebuildScene();
+			}
 
 			if (!camera || !renderer || !scene) return;
 
@@ -1112,27 +1297,70 @@
 				el.removeEventListener('wheel', onWheel);
 				window.removeEventListener('keydown', onKeyDown);
 				window.removeEventListener('keyup', onKeyUp);
-			if (planGroup) disposeGroup(planGroup);
-			for (const tex of floorTextures.values()) tex.dispose();
-			floorTextures.clear();
-			if (renderer) {
-				renderer.dispose();
-				renderer.domElement.remove();
-			}
-		};
-	});
+				// Release per-level cached geometry + shared materials
+				releaseLevelCache();
+				if (planGroup) {
+					disposeGroup(planGroup, null);
+					scene?.remove(planGroup);
+					planGroup = null;
+				}
+				// Release cached floor textures
+				for (const tex of floorTextures.values()) tex.dispose();
+				floorTextures.clear();
+				// Release static scene resources (ground, grid, lights, fog)
+				scene?.traverse((obj) => {
+					if (obj instanceof THREE.Mesh) {
+						obj.geometry.dispose();
+						if (Array.isArray(obj.material)) {
+							for (const m of obj.material) m.dispose();
+						} else if (obj.material) {
+							obj.material.dispose();
+						}
+					}
+				});
+				scene?.clear();
+				scene = null;
+				camera = null;
+				if (renderer) {
+					renderer.dispose();
+					/* Permanently release the WebGL context so repeated view switches
+					   cannot exhaust browser/GPU context limits or leak GPU memory. */
+					renderer.forceContextLoss();
+					renderer.domElement.remove();
+					renderer = null;
+				}
+			};
+		});
 
-		// Rebuild 3D geometry whenever plan, computed rooms, camera mode, or story scope changes
+		// Rebuild 3D geometry whenever plan, computed rooms, camera mode, or story scope
+		// changes. The work is coalesced: edits only mark the scene dirty and the render
+		// loop rebuilds at most once per throttled frame, so continuous wall dragging or
+		// rapid mode/scope flips never rebuild the whole scene dozens of times per second.
+		let needsRebuild = false;
+		let lastRebuildAt = -Infinity;
+		const MIN_REBUILD_INTERVAL_MS = 60;
+		let lastActiveLevelId = '';
+
 		$effect(() => {
 			const _p = store.plan;
 			const _c = store.computed;
 			const _m = mode;
 			const _s = storyScope;
-			void [_p, _c, _m, _s];
-			rebuildScene();
-			if (mode === 'walkthrough') {
-				const baseElev = storyScope === 'all' && store.isMultiLevel ? store.activeLevel.elevationM : 0;
-				walkPos.y = baseElev + 1.68;
+			const activeId = store.activeLevel.id;
+			void [_p, _c, _m, _s, activeId];
+
+			needsRebuild = true;
+
+			// Switching the active storey must re-frame the camera in Current Floor mode
+			// (and keep the walkthrough camera inside that storey).
+			if (activeId !== lastActiveLevelId) {
+				lastActiveLevelId = activeId;
+				if (storyScope === 'current') {
+					fitCameraToPlan();
+				}
+				if (mode === 'walkthrough') {
+					walkPos.y = walkthroughEyeHeight();
+				}
 			}
 		});
 </script>
