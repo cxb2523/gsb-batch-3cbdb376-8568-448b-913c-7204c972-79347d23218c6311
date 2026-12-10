@@ -7,7 +7,16 @@ declare global {
 }
 
 test.use({
-  launchOptions: { args: ['--enable-unsafe-webgpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])] },
+  launchOptions: {
+    args: [
+      '--enable-unsafe-webgpu',
+      ...(process.platform === 'darwin'
+        ? ['--use-angle=metal']
+        : process.platform === 'win32'
+          ? ['--use-angle=d3d11']
+          : []),
+    ],
+  },
   deviceScaleFactor: 2,
 })
 

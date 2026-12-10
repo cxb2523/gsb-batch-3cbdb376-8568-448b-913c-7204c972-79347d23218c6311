@@ -2,7 +2,16 @@ import { expect, test } from '@playwright/test'
 import type { ThreeFrameInfo } from 'portalgl/three'
 
 test.use({
-  launchOptions: { args: ['--enable-unsafe-webgpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])] },
+  launchOptions: {
+    args: [
+      '--enable-unsafe-webgpu',
+      ...(process.platform === 'darwin'
+        ? ['--use-angle=metal']
+        : process.platform === 'win32'
+          ? ['--use-angle=d3d11']
+          : []),
+    ],
+  },
 })
 
 for (const backend of ['webgpu', 'webgl2'] as const) {
